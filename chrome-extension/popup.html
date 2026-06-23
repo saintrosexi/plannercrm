@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    :root {
+      --bg-main: #0c0d12;
+      --bg-card: rgba(255, 255, 255, 0.03);
+      --border-color: rgba(255, 255, 255, 0.08);
+      --text-main: #f3f4f6;
+      --text-muted: #9ca3af;
+      --accent-color: #3b82f6;
+      --accent-hover: #2563eb;
+      --accent-glow: rgba(59, 130, 246, 0.15);
+      --font-main: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      width: 320px;
+      font-family: var(--font-main);
+      background-color: var(--bg-main);
+      color: var(--text-main);
+      padding: 12px;
+      overflow-x: hidden;
+    }
+
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+      border-bottom: 1px solid var(--border-color);
+      padding-bottom: 8px;
+    }
+
+    .header h1 {
+      font-size: 1.1rem;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn-icon {
+      background: none;
+      border: none;
+      color: var(--text-muted);
+      cursor: pointer;
+      font-size: 1.1rem;
+      padding: 4px;
+      border-radius: 4px;
+      transition: all 0.2s;
+    }
+
+    .btn-icon:hover {
+      color: var(--text-main);
+      background-color: rgba(255, 255, 255, 0.05);
+    }
+
+    .form-group {
+      margin-bottom: 10px;
+    }
+
+    .form-group label {
+      display: block;
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    input[type="text"], textarea, input[type="number"] {
+      width: 100%;
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      color: var(--text-main);
+      padding: 8px 10px;
+      font-family: var(--font-main);
+      font-size: 0.85rem;
+      outline: none;
+      transition: all 0.2s;
+    }
+
+    input[type="text"]:focus, textarea:focus, input[type="number"]:focus {
+      border-color: var(--accent-color);
+      box-shadow: 0 0 8px var(--accent-glow);
+    }
+
+    textarea {
+      resize: none;
+    }
+
+    .folders-container {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+
+    .folder-chip {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border-color);
+      color: var(--text-main);
+      padding: 4px 10px;
+      border-radius: 20px;
+      font-size: 0.75rem;
+      cursor: pointer;
+      transition: all 0.2s;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .folder-chip:hover {
+      background: rgba(255, 255, 255, 0.08);
+      border-color: var(--text-muted);
+    }
+
+    .folder-chip.active {
+      background: var(--accent-color);
+      border-color: var(--accent-color);
+      box-shadow: 0 2px 8px rgba(59, 130, 246, 0.3);
+    }
+
+    .primary-btn {
+      width: 100%;
+      background: var(--accent-color);
+      color: #fff;
+      border: none;
+      padding: 10px;
+      border-radius: 6px;
+      font-weight: 600;
+      font-size: 0.85rem;
+      cursor: pointer;
+      transition: all 0.2s;
+      box-shadow: 0 2px 8px rgba(59, 130, 246, 0.2);
+    }
+
+    .primary-btn:hover {
+      background: var(--accent-hover);
+    }
+
+    .primary-btn:active {
+      transform: translateY(1px);
+    }
+
+    /* Settings Panel */
+    .settings-panel {
+      display: none;
+      background: rgba(255, 255, 255, 0.02);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 10px;
+      margin-bottom: 12px;
+    }
+
+    .settings-panel.active {
+      display: block;
+    }
+
+    .settings-title {
+      font-size: 0.8rem;
+      font-weight: 600;
+      margin-bottom: 8px;
+      color: var(--text-main);
+    }
+
+    .status-text {
+      font-size: 0.75rem;
+      margin-top: 6px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(16, 185, 129, 0.95);
+      color: #fff;
+      padding: 6px 12px;
+      border-radius: 20px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      opacity: 0;
+      transition: opacity 0.3s;
+      pointer-events: none;
+      z-index: 100;
+      box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3);
+    }
+
+    .toast.show {
+      opacity: 1;
+    }
+
+    /* Tags/Subtags styling */
+    .tags-container, .subtags-container {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 4px;
+    }
+
+    .tag-chip {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border-color);
+      color: var(--text-muted);
+      padding: 5px 10px;
+      border-radius: 10px;
+      font-size: 0.75rem;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      user-select: none;
+    }
+
+    .tag-chip:hover {
+      border-color: rgba(255, 255, 255, 0.15);
+      color: var(--text-main);
+    }
+
+    .tag-chip.selected {
+      background-color: #ffffff !important;
+      color: #0a0b10 !important;
+      font-weight: 600;
+    }
+
+    .subtag-chip {
+      background: rgba(255, 255, 255, 0.02);
+      border: 1px solid var(--border-color);
+      color: var(--text-muted);
+      padding: 4px 8px;
+      border-radius: 8px;
+      font-size: 0.7rem;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      user-select: none;
+    }
+
+    .subtag-chip:hover {
+      border-color: rgba(255, 255, 255, 0.15);
+      color: var(--text-main);
+    }
+
+    .subtag-chip.selected {
+      background-color: rgba(255, 255, 255, 0.08) !important;
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>📥 Planner Link</h1>
+    <button id="btn-toggle-settings" class="btn-icon" title="Настройки подключения">⚙️</button>
+  </div>
+
+  <!-- Connection Settings Panel -->
+  <div id="settings-panel" class="settings-panel">
+    <div class="settings-title">Подключение к Planner</div>
+    <div class="form-group">
+      <label for="settings-port">Порт API</label>
+      <input type="number" id="settings-port" placeholder="5050" min="1024" max="65535" />
+    </div>
+    <div class="form-group">
+      <label for="settings-token">API Токен</label>
+      <input type="text" id="settings-token" placeholder="Вставьте токен из приложения..." />
+    </div>
+    <button id="btn-save-settings" class="primary-btn" style="padding: 6px; font-size: 0.75rem; background: rgba(255,255,255,0.06); color: var(--text-main); box-shadow: none;">Сохранить и подключиться</button>
+    <div id="connection-status" class="status-text" style="color: var(--text-muted);">
+      ● Проверка подключения...
+    </div>
+  </div>
+
+  <!-- Task Addition Form -->
+  <div class="form-group">
+    <label for="task-title">Название</label>
+    <input type="text" id="task-title" placeholder="Что нужно сделать..." autocomplete="off" />
+  </div>
+
+  <div class="form-group">
+    <label for="task-desc">Описание</label>
+    <textarea id="task-desc" placeholder="Детали задачи/записи..." rows="3"></textarea>
+  </div>
+
+  <div class="form-group">
+    <label>Папка назначения</label>
+    <div id="folders-list" class="folders-container">
+      <div class="folder-chip active" data-id="inbox">📥 Входящие</div>
+      <!-- Dynamic list loaded from API -->
+    </div>
+  </div>
+
+  <div class="form-group" id="tags-group" style="display: none; margin-bottom: 10px;">
+    <label>Теги</label>
+    <div id="tags-list" class="tags-container">
+      <!-- Dynamic list of tags loaded from API -->
+    </div>
+  </div>
+
+  <div class="form-group" id="subtags-group" style="display: none; margin-bottom: 12px;">
+    <label>Подтеги</label>
+    <div id="subtags-list" class="subtags-container">
+      <!-- Dynamic list of subtags loaded from API -->
+    </div>
+  </div>
+
+  <button id="btn-submit-task" class="primary-btn">Добавить запись</button>
+
+  <div id="toast" class="toast">Успешно сохранено!</div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

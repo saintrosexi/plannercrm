@@ -24,7 +24,8 @@ contextBridge.exposeInMainWorld('api', {
     selectExportPath: () => ipcRenderer.invoke('dialog-select-export'),
     selectImportPath: () => ipcRenderer.invoke('dialog-select-import'),
     writeToClipboard: (text) => ipcRenderer.invoke('system-write-clipboard', text),
-    openExternal: (url) => ipcRenderer.invoke('system-open-external', url)
+    openExternal: (url) => ipcRenderer.invoke('system-open-external', url),
+    exportExtension: () => ipcRenderer.invoke('dialog-export-extension')
   },
 
   // Global events

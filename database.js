@@ -29,6 +29,12 @@ const getDefaultData = () => ({
     { id: 'o3', name: 'Думает', color: '#eab308' },
     { id: 'o4', name: 'Не дозвонился', color: '#6b7280' }
   ],
+  boardColumns: [
+    { id: 'col1', name: 'Нужно сделать', color: '#8b5cf6' },
+    { id: 'col2', name: 'В работе', color: '#f97316' },
+    { id: 'col3', name: 'На проверке', color: '#3b82f6' },
+    { id: 'col4', name: 'Готово', color: '#10b981' }
+  ],
   settings: {
     keybindings: {
       newline: 'Shift+Enter',
@@ -50,7 +56,10 @@ const getDefaultData = () => ({
     },
     system: {
       runOnStartup: false,
-      hideToTray: true
+      hideToTray: true,
+      apiEnabled: true,
+      apiPort: 5050,
+      apiToken: ''
     }
   }
 });
@@ -60,6 +69,8 @@ function loadDatabase() {
   const dbPath = getDbPath();
   if (!fs.existsSync(dbPath)) {
     const defaultData = getDefaultData();
+    const crypto = require('crypto');
+    defaultData.settings.system.apiToken = crypto.randomBytes(16).toString('hex');
     saveDatabase(defaultData);
     return defaultData;
   }
@@ -69,17 +80,26 @@ function loadDatabase() {
     const parsed = JSON.parse(data);
 
     const defaults = getDefaultData();
-    return {
+    const loadedData = {
       folders: parsed.folders || defaults.folders,
       items: parsed.items || defaults.items,
       tags: parsed.tags || defaults.tags,
       outcomes: parsed.outcomes || defaults.outcomes,
+      boardColumns: parsed.boardColumns || defaults.boardColumns,
       settings: {
         keybindings: { ...defaults.settings.keybindings, ...(parsed.settings && parsed.settings.keybindings) },
         telegram: { ...defaults.settings.telegram, ...(parsed.settings && parsed.settings.telegram) },
         system: { ...defaults.settings.system, ...(parsed.settings && parsed.settings.system) }
       }
     };
+
+    // Auto-generate apiToken if missing
+    if (!loadedData.settings.system.apiToken) {
+      const crypto = require('crypto');
+      loadedData.settings.system.apiToken = crypto.randomBytes(16).toString('hex');
+      saveDatabase(loadedData);
+    }
+    return loadedData;
   } catch (error) {
     console.error('Error loading database, returning default:', error);
     return getDefaultData();

@@ -1,90 +1,23 @@
-const isWebApp = typeof window.api === 'undefined';
-if (isWebApp) {
-  window.api = {
-    database: {
-      get: async () => {
-        const token = localStorage.getItem('tg_bot_token');
-        const chatId = localStorage.getItem('tg_chat_id');
-        if (!token || !chatId) {
-          return getDefaultDbTemplate();
-        }
-        try {
-          const res = await fetch('/api/db', {
-            headers: {
-              'X-Telegram-Bot-Token': token,
-              'X-Telegram-Chat-Id': chatId
-            }
-          });
-          const data = await res.json();
-          if (data.isNew) {
-            return getDefaultDbTemplate();
-          }
-          return data;
-        } catch (e) {
-          console.error('Failed to load database from Vercel/Telegram:', e);
-          return getDefaultDbTemplate();
-        }
-      },
-      save: async (data, upload = true) => {
-        const token = localStorage.getItem('tg_bot_token');
-        const chatId = localStorage.getItem('tg_chat_id');
-        if (!token || !chatId) return false;
-        
-        if (!upload) {
-          return true;
-        }
-        
-        data.updatedAt = Date.now(); // conflict resolution
-        try {
-          const res = await fetch('/api/db', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Telegram-Bot-Token': token,
-              'X-Telegram-Chat-Id': chatId
-            },
-            body: JSON.stringify(data)
-          });
-          return res.json();
-        } catch (e) {
-          console.error('Failed to save database to Vercel/Telegram:', e);
-          return false;
-        }
-      },
-      export: async () => ({ success: false, error: 'Экспорт не поддерживается в веб-версии.' }),
-      import: async () => ({ success: false, error: 'Импорт не поддерживается в веб-версии.' }),
-      getPath: async () => 'Telegram Cloud Database (db.json)'
-    },
-    settings: {
-      updateGlobalShortcut: async () => false,
-      setAutoLaunch: async () => false,
-      getLocalServerAddress: async () => ''
-    },
-    system: {
-      minimize: () => {},
-      close: () => {},
-      selectExportPath: async () => null,
-      selectImportPath: async () => null,
-      writeToClipboard: async (text) => {
-        try {
-          await navigator.clipboard.writeText(text);
-          return true;
-        } catch (e) {
-          console.error('Clipboard write failed:', e);
-          return false;
-        }
-      },
-      openExternal: async (url) => {
-        window.open(url, '_blank');
-        return true;
-      }
-    },
-    events: {
-      onShortcutPressed: () => () => {},
-      onWindowFocused: () => () => {}
-    }
-  };
-}
+window.onerror = function (message, source, lineno, colno, error) {
+  const errDiv = document.createElement('div');
+  errDiv.style.position = 'fixed';
+  errDiv.style.top = '10px';
+  errDiv.style.left = '10px';
+  errDiv.style.right = '10px';
+  errDiv.style.background = 'rgba(239, 68, 68, 0.95)';
+  errDiv.style.color = '#fff';
+  errDiv.style.padding = '15px';
+  errDiv.style.borderRadius = '8px';
+  errDiv.style.zIndex = '999999';
+  errDiv.style.fontFamily = 'monospace';
+  errDiv.style.fontSize = '12px';
+  errDiv.style.whiteSpace = 'pre-wrap';
+  errDiv.style.boxShadow = '0 10px 30px rgba(0,0,0,0.5)';
+  errDiv.innerHTML = `<strong>Runtime Error:</strong> ${message}<br>at ${source}:${lineno}:${colno}<br><br>${error ? error.stack : ''}`;
+  document.body.appendChild(errDiv);
+  return false;
+};
+
 
 function getDefaultDbTemplate() {
   return {
@@ -137,9 +70,27 @@ let dbData = null;
 let activeView = 'editor';
 let activeFolderId = '';
 let tempItem = null;
+let currentViewItem = null;
 let selectedTags = [];
 let lastFocusedInput = null;
 let editingFolderId = null;
+
+// Today dashboard filter and sort state
+let activeFilters = {
+  folders: [],
+  tags: [],
+  subtags: []
+};
+let activeSortOption = 'creation';
+let activeSortDirection = 'desc'; // 'asc' or 'desc'
+
+// Folder view filter and sort state
+let folderActiveFilters = {
+  tags: [],
+  subtags: []
+};
+let folderActiveSortOption = 'creation';
+let folderActiveSortDirection = 'desc'; // 'asc' or 'desc'
 
 // Telegram Client Polling State
 let isMessagePollingActive = false;
@@ -169,6 +120,7 @@ const el = {
   
   // Navigation
   navEditor: document.getElementById('nav-editor'),
+  navBoard: document.getElementById('nav-board'),
   navProfile: document.getElementById('nav-profile'),
   navSettings: document.getElementById('nav-settings'),
   foldersList: document.getElementById('folders-list'),
@@ -177,14 +129,11 @@ const el = {
   // Views
   viewEditor: document.getElementById('view-editor'),
   viewFolder: document.getElementById('view-folder'),
+  viewBoard: document.getElementById('view-board'),
   viewProfile: document.getElementById('view-profile'),
   viewSettings: document.getElementById('view-settings'),
-  viewMobileFolders: document.getElementById('view-mobile-folders'),
-  mobileFoldersList: document.getElementById('mobile-folders-list'),
-  btnMobileAddFolder: document.getElementById('btn-mobile-add-folder'),
-  btnMobileBack: document.getElementById('btn-mobile-back'),
-  mobileHeaderTitle: document.getElementById('mobile-header-title'),
-  btnMobileFab: document.getElementById('btn-mobile-fab'),
+  boardContainer: document.getElementById('board-container'),
+
   
   // Editor
   editorTitle: document.getElementById('editor-title'),
@@ -233,29 +182,13 @@ const el = {
   dbPathText: document.getElementById('db-path-text'),
   btnExportDb: document.getElementById('btn-export-db'),
   btnImportDb: document.getElementById('btn-import-db'),
-  
-  // Mobile / Web UI
-  mobileMenuBtn: document.getElementById('btn-mobile-menu'),
-  sidebarOverlay: document.getElementById('sidebar-overlay'),
-  btnDownloadDesktop: document.getElementById('btn-download-desktop'),
-  webQrImg: document.getElementById('web-qr-img'),
-  webServerLink: document.getElementById('web-server-link'),
-  cardWebAccess: document.getElementById('card-web-access'),
-  
-  // Web Login DOM elements
-  webLoginOverlay: document.getElementById('web-login-overlay'),
-  btnLoginMethodCode: document.getElementById('btn-method-code'),
-  btnLoginMethodManual: document.getElementById('btn-method-manual'),
-  loginTokenInput: document.getElementById('login-token-input'),
-  loginMethodCodePanel: document.getElementById('login-method-code-panel'),
-  btnLoginGetCode: document.getElementById('btn-login-get-code'),
-  loginCodeDisplayBox: document.getElementById('login-code-display-box'),
-  loginAuthCode: document.getElementById('login-auth-code'),
-  loginDeepLink: document.getElementById('login-deep-link'),
-  loginPollingSpinner: document.getElementById('login-polling-spinner'),
-  loginMethodManualPanel: document.getElementById('login-method-manual-panel'),
-  loginChatIdInput: document.getElementById('login-chatid-input'),
-  btnLoginManualSubmit: document.getElementById('btn-login-manual-submit'),
+  chkApiEnabled: document.getElementById('chk-api-enabled'),
+  inputApiPort: document.getElementById('input-api-port'),
+  inputApiToken: document.getElementById('input-api-token'),
+  btnCopyApiToken: document.getElementById('btn-copy-api-token'),
+  apiStatusText: document.getElementById('api-status-text'),
+  btnDownloadExtension: document.getElementById('btn-download-extension'),
+
   
   // Detail Modal
   modalDetail: document.getElementById('modal-detail'),
@@ -329,150 +262,16 @@ const el = {
   // Toast
   copyToast: document.getElementById('copy-toast'),
 
-  // Dedicated iOS Mobile Root elements
-  mobileAppRoot: document.getElementById('mobile-app-root'),
-  mPanelHome: document.getElementById('m-panel-home'),
-  mPanelListDetail: document.getElementById('m-panel-list-detail'),
-  mPanelProfile: document.getElementById('m-panel-profile'),
-  mPanelSettings: document.getElementById('m-panel-settings'),
-  mobileSearchInput: document.getElementById('mobile-search-input'),
-  mCountToday: document.getElementById('m-count-today'),
-  mCountAll: document.getElementById('m-count-all'),
-  mCountCompleted: document.getElementById('m-count-completed'),
-  mWidgetTelegram: document.getElementById('m-widget-telegram'),
-  mFoldersList: document.getElementById('m-folders-list'),
-  mBtnNewTask: document.getElementById('m-btn-new-task'),
-  mBtnAddList: document.getElementById('m-btn-add-list'),
-  mListTitle: document.getElementById('m-list-title'),
-  mListSubtitle: document.getElementById('m-list-subtitle'),
-  mListTasksList: document.getElementById('m-list-tasks-list'),
-  mTgStatusVal: document.getElementById('m-tg-status-val'),
-  mTgUsernameRow: document.getElementById('m-tg-username-row'),
-  mTgUsernameVal: document.getElementById('m-tg-username-val'),
-  mTgChatIdRow: document.getElementById('m-tg-chatid-row'),
-  mTgChatIdVal: document.getElementById('m-tg-chatid-val'),
-  mTgMorningTime: document.getElementById('m-tg-morning-time'),
-  mTgEveningTime: document.getElementById('m-tg-evening-time'),
-  mChkTgDbAccess: document.getElementById('m-chk-tg-db-access'),
-  mTgUnlinkBox: document.getElementById('m-tg-unlink-box'),
-  mBtnTgUnlink: document.getElementById('m-btn-tg-unlink'),
-  mTgLoginBox: document.getElementById('m-tg-login-box'),
-  mTgTokenInput: document.getElementById('m-tg-token-input'),
-  mBtnTgConnect: document.getElementById('m-btn-tg-connect'),
-  mTgAuthCodeBox: document.getElementById('m-tg-auth-code-box'),
-  mTgAuthCode: document.getElementById('m-tg-auth-code'),
-  mTgDeepLink: document.getElementById('m-tg-deep-link'),
-  mBtnAddTag: document.getElementById('m-btn-add-tag'),
-  mTagsManagerList: document.getElementById('m-tags-manager-list'),
-  mBtnAddOutcome: document.getElementById('m-btn-add-outcome'),
-  mOutcomesManagerList: document.getElementById('m-outcomes-manager-list'),
-  mTgStatusDot: document.getElementById('m-tg-status-dot'),
-  mTgStatusText: document.getElementById('m-tg-status-text')
+  // Duplicate Choice Modal
+  modalDuplicateChoice: document.getElementById('modal-duplicate-choice'),
+  modalDuplicateClose: document.getElementById('modal-duplicate-close'),
+  duplicateItemPreview: document.getElementById('duplicate-item-preview'),
+  btnDuplicateCancel: document.getElementById('btn-duplicate-cancel'),
+  btnDuplicateMove: document.getElementById('btn-duplicate-move'),
+  btnDuplicateCreate: document.getElementById('btn-duplicate-create'),
 };
 
 // --- Initial Startup ---
-// --- Initial Startup ---
-let loginPollingInterval = null;
-
-function showLoginOverlay() {
-  el.webLoginOverlay.style.display = 'flex';
-  
-  el.btnLoginMethodCode.addEventListener('click', () => {
-    el.btnLoginMethodCode.className = 'primary-btn btn-sm';
-    el.btnLoginMethodManual.className = 'secondary-btn btn-sm';
-    el.loginMethodCodePanel.style.display = 'flex';
-    el.loginMethodManualPanel.style.display = 'none';
-  });
-  
-  el.btnLoginMethodManual.addEventListener('click', () => {
-    el.btnLoginMethodCode.className = 'secondary-btn btn-sm';
-    el.btnLoginMethodManual.className = 'primary-btn btn-sm';
-    el.loginMethodCodePanel.style.display = 'none';
-    el.loginMethodManualPanel.style.display = 'flex';
-  });
-  
-  el.btnLoginGetCode.addEventListener('click', async () => {
-    const token = el.loginTokenInput.value.trim();
-    if (!token) {
-      showToast('Введите токен бота!', true);
-      return;
-    }
-    
-    const loginCode = Math.floor(100000 + Math.random() * 900000).toString();
-    el.loginAuthCode.textContent = loginCode;
-    
-    el.loginAuthCode.onclick = () => {
-      navigator.clipboard.writeText(loginCode);
-      showToast('Код скопирован!');
-    };
-    
-    try {
-      const res = await fetch(`https://api.telegram.org/bot${token}/getMe`);
-      const botInfo = await res.json();
-      if (botInfo.ok && botInfo.result.username) {
-        const username = botInfo.result.username;
-        el.loginDeepLink.href = `https://t.me/${username}?start=${loginCode}`;
-        el.loginDeepLink.style.display = 'inline-flex';
-      } else {
-        el.loginDeepLink.style.display = 'none';
-      }
-    } catch (e) {
-      el.loginDeepLink.style.display = 'none';
-    }
-    
-    el.loginCodeDisplayBox.style.display = 'flex';
-    el.btnLoginGetCode.style.display = 'none';
-    
-    if (loginPollingInterval) clearInterval(loginPollingInterval);
-    loginPollingInterval = setInterval(async () => {
-      try {
-        const res = await fetch(`/api/verify?token=${encodeURIComponent(token)}&code=${loginCode}`);
-        const result = await res.json();
-        if (result.success && result.chatId) {
-          clearInterval(loginPollingInterval);
-          
-          localStorage.setItem('tg_bot_token', token);
-          localStorage.setItem('tg_chat_id', result.chatId.toString());
-          
-          showToast(`Добро пожаловать, ${result.username}!`);
-          el.webLoginOverlay.style.display = 'none';
-          
-          await initAppSequence();
-        }
-      } catch (err) {
-        console.error('Verify poll error:', err);
-      }
-    }, 2000);
-  });
-  
-  el.btnLoginManualSubmit.addEventListener('click', async () => {
-    const token = el.loginTokenInput.value.trim();
-    const chatId = el.loginChatIdInput.value.trim();
-    if (!token || !chatId) {
-      showToast('Введите токен и ID чата!', true);
-      return;
-    }
-    
-    showToast('Проверка данных...');
-    try {
-      const res = await fetch(`/api/db?token=${encodeURIComponent(token)}&chatId=${encodeURIComponent(chatId)}`);
-      const result = await res.json();
-      if (res.status === 200) {
-        localStorage.setItem('tg_bot_token', token);
-        localStorage.setItem('tg_chat_id', chatId);
-        
-        showToast('Вход выполнен успешно!');
-        el.webLoginOverlay.style.display = 'none';
-        
-        await initAppSequence();
-      } else {
-        showToast(`Ошибка входа: ${result.error || 'неверные данные'}`, true);
-      }
-    } catch (err) {
-      showToast('Ошибка подключения к серверу', true);
-    }
-  });
-}
 
 async function initAppSequence() {
   await loadData();
@@ -485,82 +284,10 @@ async function initAppSequence() {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
-  if (isWebApp) {
-    document.body.classList.add('web-app');
-    
-    // Auto-login from QR Code link
-    const urlParams = new URLSearchParams(window.location.search);
-    const urlToken = urlParams.get('token');
-    const urlChatId = urlParams.get('chatId');
-    if (urlToken && urlChatId) {
-      localStorage.setItem('tg_bot_token', urlToken);
-      localStorage.setItem('tg_chat_id', urlChatId);
-      // Clean query params from the URL address bar for security
-      window.history.replaceState({}, document.title, window.location.pathname);
-    }
-
-    el.btnDownloadDesktop.href = 'https://github.com/saintrosexi/planner/raw/main/dist/TaskCRMPlanner%20Setup%201.0.0.exe';
-    el.btnDownloadDesktop.style.display = 'flex';
-    el.cardWebAccess.style.display = 'none';
-    
-    const systemCard = el.chkAutostart.closest('.settings-card');
-    if (systemCard) systemCard.style.display = 'none';
-    
-    // Hide keybindings card on Web
-    const keybindingsCard = el.bindNewline.closest('.settings-card');
-    if (keybindingsCard) keybindingsCard.style.display = 'none';
-    
-    const token = localStorage.getItem('tg_bot_token');
-    const chatId = localStorage.getItem('tg_chat_id');
-    if (!token || !chatId) {
-      showLoginOverlay();
-      return;
-    }
-  } else {
-    // Desktop Electron configuration (the actual generation is done dynamically in updateTelegramUI)
-    const baseCloudUrl = 'https://planner-one-khaki.vercel.app';
-    el.webServerLink.href = baseCloudUrl;
-    el.webServerLink.textContent = baseCloudUrl;
-    el.webQrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(baseCloudUrl)}`;
-    
-    if (window.api.events.onDbUpdatedExternally) {
-      window.api.events.onDbUpdatedExternally((newData) => {
-        updateUIFromExternalDB(newData);
-        showToast('База данных обновлена с телефона');
-      });
-    }
-    
-    // Poll Telegram for database updates in background every 60 seconds
-    setInterval(async () => {
-      const tg = dbData && dbData.settings.telegram;
-      if (tg && tg.isLinked && tg.token && tg.chatId && tg.allowBotDbAccess !== false) {
-        try {
-          const newData = await window.api.database.get();
-          if (newData && newData.updatedAt > (dbData.updatedAt || 0)) {
-            updateUIFromExternalDB(newData);
-            showToast('База данных синхронизирована с облаком Telegram');
-          }
-        } catch (e) {
-          console.error('Failed to sync Telegram database in background:', e);
-        }
-      }
-    }, 60000);
-  }
-
-  // Hamburger Menu Toggling logic for mobile views
-  if (el.mobileMenuBtn && el.sidebarOverlay) {
-    el.mobileMenuBtn.addEventListener('click', () => {
-      document.body.classList.toggle('menu-open');
-    });
-    
-    el.sidebarOverlay.addEventListener('click', () => {
-      document.body.classList.remove('menu-open');
-    });
-    
-    document.addEventListener('click', (e) => {
-      if (e.target.closest('.sidebar .nav-item') || e.target.closest('.sidebar .nav-folder-btn')) {
-        document.body.classList.remove('menu-open');
-      }
+  if (window.api.events.onDbUpdatedExternally) {
+    window.api.events.onDbUpdatedExternally((newData) => {
+      updateUIFromExternalDB(newData);
+      showToast('База данных обновлена из браузера / устройства');
     });
   }
 
@@ -575,6 +302,8 @@ function updateUIFromExternalDB(newData) {
     renderTodayTasks();
   } else if (activeView === 'folder') {
     renderFolderView(activeFolderId);
+  } else if (activeView === 'board') {
+    renderBoardView();
   } else if (activeView === 'profile') {
     updateTelegramUI();
   } else if (activeView === 'settings') {
@@ -613,6 +342,28 @@ async function loadData() {
     ];
     healed = true;
   }
+  if (!dbData.boardColumns || dbData.boardColumns.length === 0) {
+    dbData.boardColumns = [
+      { id: 'col1', name: 'Нужно сделать', color: '#8b5cf6' },
+      { id: 'col2', name: 'В работе', color: '#f97316' },
+      { id: 'col3', name: 'На проверке', color: '#3b82f6' },
+      { id: 'col4', name: 'Готово', color: '#10b981' }
+    ];
+    healed = true;
+  }
+  
+  if (dbData.items && dbData.items.length > 0) {
+    dbData.items.forEach(item => {
+      if (!item.subtags) {
+        item.subtags = [];
+        healed = true;
+      }
+      if (item.type === 'task' && !item.columnId) {
+        item.columnId = dbData.boardColumns?.[0]?.id || 'col1';
+        healed = true;
+      }
+    });
+  }
   
   if (healed) {
     await saveData();
@@ -628,7 +379,15 @@ async function loadData() {
   el.bindGlobal.value = dbData.settings.keybindings.globalShortcut || 'Alt+Shift+T';
   el.chkAutostart.checked = dbData.settings.system.runOnStartup || false;
   el.chkHideToTray.checked = dbData.settings.system.hideToTray !== false;
+
+  // Setup API settings
+  const sys = dbData.settings.system || {};
+  el.chkApiEnabled.checked = sys.apiEnabled !== false;
+  el.inputApiPort.value = sys.apiPort || 5050;
+  el.inputApiToken.value = sys.apiToken || '';
+  updateApiStatusUI();
   
+
   // Initialize scheduler and message polling if Telegram is linked
   const tg = dbData.settings.telegram;
   if (tg.isLinked && tg.token && tg.chatId) {
@@ -649,9 +408,9 @@ async function saveData() {
   renderTodayTasks();
   if (activeView === 'folder' && activeFolderId) {
     renderFolderView(activeFolderId);
-    renderMobileFolderDetail(activeFolderId);
+  } else if (activeView === 'board') {
+    renderBoardView();
   }
-  renderMobileHome();
 }
 
 // --- Date Helpers ---
@@ -697,15 +456,201 @@ function formatDisplayDate(dateString) {
   return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
 
+function formatGroupDate(dateString) {
+  const date = new Date(dateString);
+  const formatted = date.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' });
+  return formatted.charAt(0).toUpperCase() + formatted.slice(1);
+}
+
+function groupFolderItems(items) {
+  const todayStr = getLocalDateString(new Date());
+
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  const yesterdayStr = getLocalDateString(yesterday);
+
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const tomorrowStr = getLocalDateString(tomorrow);
+
+  const groups = {};
+
+  items.forEach(item => {
+    let relDate = null;
+    let groupKey = '';
+    let groupTitle = '';
+    let sortOrder = 99999;
+
+    if (item.type === 'task') {
+      if (item.dateTime) {
+        relDate = new Date(item.dateTime);
+        const itemDateStr = getLocalDateString(relDate);
+        
+        if (itemDateStr === todayStr) {
+          groupKey = 'today';
+          groupTitle = 'Сегодня';
+          sortOrder = 1;
+        } else if (itemDateStr === tomorrowStr) {
+          groupKey = 'tomorrow';
+          groupTitle = 'Завтра';
+          sortOrder = 2;
+        } else if (relDate > new Date()) {
+          groupKey = itemDateStr;
+          groupTitle = formatGroupDate(item.dateTime);
+          sortOrder = 3;
+        } else {
+          if (!item.completed) {
+            groupKey = 'overdue';
+            groupTitle = 'Просрочено';
+            sortOrder = 0;
+          } else {
+            if (itemDateStr === yesterdayStr) {
+              groupKey = 'yesterday';
+              groupTitle = 'Вчера';
+              sortOrder = 5;
+            } else {
+              groupKey = itemDateStr;
+              groupTitle = formatGroupDate(item.dateTime);
+              sortOrder = 6;
+            }
+          }
+        }
+      } else {
+        groupKey = 'no-date';
+        groupTitle = 'Без даты';
+        sortOrder = 4;
+      }
+    } else if (item.type === 'record') {
+      relDate = new Date(item.createdAt || Date.now());
+      const itemDateStr = getLocalDateString(relDate);
+      
+      if (itemDateStr === todayStr) {
+        groupKey = 'today';
+        groupTitle = 'Сегодня';
+        sortOrder = 1;
+      } else if (itemDateStr === yesterdayStr) {
+        groupKey = 'yesterday';
+        groupTitle = 'Вчера';
+        sortOrder = 5;
+      } else if (itemDateStr === tomorrowStr) {
+        groupKey = 'tomorrow';
+        groupTitle = 'Завтра';
+        sortOrder = 2;
+      } else if (relDate > new Date()) {
+        groupKey = itemDateStr;
+        groupTitle = formatGroupDate(relDate);
+        sortOrder = 3;
+      } else {
+        groupKey = itemDateStr;
+        groupTitle = formatGroupDate(relDate);
+        sortOrder = 6;
+      }
+    }
+
+    if (!groups[groupKey]) {
+      groups[groupKey] = {
+        key: groupKey,
+        title: groupTitle,
+        sortOrder: sortOrder,
+        items: []
+      };
+    }
+    groups[groupKey].items.push(item);
+  });
+
+  const groupList = Object.values(groups);
+
+  groupList.sort((a, b) => {
+    if (a.sortOrder !== b.sortOrder) {
+      return a.sortOrder - b.sortOrder;
+    }
+    if (a.sortOrder === 3) {
+      return new Date(a.key) - new Date(b.key);
+    }
+    if (a.sortOrder === 6) {
+      return new Date(b.key) - new Date(a.key);
+    }
+    return 0;
+  });
+
+  groupList.forEach(g => {
+    g.items.sort((a, b) => {
+      const scoreA = a.type === 'task' ? (a.completed ? 1 : 0) : 2;
+      const scoreB = b.type === 'task' ? (b.completed ? 1 : 0) : 2;
+      
+      if (scoreA !== scoreB) {
+        return scoreA - scoreB;
+      }
+      
+      if (a.type === 'task') {
+        const timeA = a.dateTime ? new Date(a.dateTime).getTime() : 0;
+        const timeB = b.dateTime ? new Date(b.dateTime).getTime() : 0;
+        return timeA - timeB;
+      } else {
+        const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        return timeB - timeA;
+      }
+    });
+  });
+
+  return groupList;
+}
+
 // --- View Router ---
 function switchView(viewName, folderId = '') {
   activeView = viewName;
   activeFolderId = folderId;
+
+  // Reset search inputs, search UI states, active filters, and sort settings
+  const todaySearchInput = document.getElementById('today-search-input');
+  if (todaySearchInput) {
+    todaySearchInput.value = '';
+    const todaySearchContainer = document.getElementById('today-search-container');
+    if (todaySearchContainer) todaySearchContainer.classList.remove('active');
+    const todaySearchClear = document.getElementById('today-search-clear');
+    if (todaySearchClear) todaySearchClear.style.display = 'none';
+  }
+  const folderSearchInput = document.getElementById('folder-search-input');
+  if (folderSearchInput) {
+    folderSearchInput.value = '';
+    const folderSearchContainer = document.getElementById('folder-search-container');
+    if (folderSearchContainer) folderSearchContainer.classList.remove('active');
+    const folderSearchClear = document.getElementById('folder-search-clear');
+    if (folderSearchClear) folderSearchClear.style.display = 'none';
+  }
+  
+  activeFilters = { folders: [], tags: [], subtags: [] };
+  folderActiveFilters = { tags: [], subtags: [] };
+  activeSortOption = 'creation';
+  activeSortDirection = 'desc';
+  folderActiveSortOption = 'creation';
+  folderActiveSortDirection = 'desc';
+  
+  // Hide dropdowns on switch
+  const todaySortDropdown = document.getElementById('sort-dropdown');
+  if (todaySortDropdown) todaySortDropdown.style.display = 'none';
+  const todayFilterDropdown = document.getElementById('today-filter-dropdown');
+  if (todayFilterDropdown) todayFilterDropdown.style.display = 'none';
+  const folderSortDropdown = document.getElementById('folder-sort-dropdown');
+  if (folderSortDropdown) folderSortDropdown.style.display = 'none';
+  const folderFilterDropdown = document.getElementById('folder-filter-dropdown');
+  if (folderFilterDropdown) folderFilterDropdown.style.display = 'none';
+  
+  const todaySortToggle = document.getElementById('btn-today-sort');
+  if (todaySortToggle && todaySortToggle.parentElement) todaySortToggle.parentElement.classList.remove('active');
+  const folderSortToggle = document.getElementById('btn-folder-sort');
+  if (folderSortToggle && folderSortToggle.parentElement) folderSortToggle.parentElement.classList.remove('active');
+  const todayFilterToggle = document.getElementById('btn-today-filter-toggle');
+  if (todayFilterToggle && todayFilterToggle.parentElement) todayFilterToggle.parentElement.classList.remove('active');
+  const folderFilterToggle = document.getElementById('btn-folder-filter-toggle');
+  if (folderFilterToggle && folderFilterToggle.parentElement) folderFilterToggle.parentElement.classList.remove('active');
   
   // 1. Desktop Nav & View Toggle
   document.querySelectorAll('.nav-item').forEach(btn => btn.classList.remove('active'));
   el.viewEditor.classList.remove('active');
   el.viewFolder.classList.remove('active');
+  el.viewBoard.classList.remove('active');
   el.viewProfile.classList.remove('active');
   el.viewSettings.classList.remove('active');
   
@@ -714,6 +659,13 @@ function switchView(viewName, folderId = '') {
     el.viewEditor.classList.add('active');
     el.editorTitle.focus();
     renderTodayTasks();
+    // Scroll tasks list to top
+    const tasksContainer = document.querySelector('.today-tasks-container');
+    if (tasksContainer) tasksContainer.scrollTop = 0;
+  } else if (viewName === 'board') {
+    el.navBoard.classList.add('active');
+    el.viewBoard.classList.add('active');
+    renderBoardView();
   } else if (viewName === 'profile') {
     el.navProfile.classList.add('active');
     el.viewProfile.classList.add('active');
@@ -736,49 +688,10 @@ function switchView(viewName, folderId = '') {
     }
   }
 
-  // 2. Mobile Nav & View Toggle
-  const mobilePanels = [el.mPanelHome, el.mPanelListDetail, el.mPanelProfile, el.mPanelSettings];
-  mobilePanels.forEach(p => { if (p) p.classList.remove('active'); });
-  
-  document.querySelectorAll('.ios-tab-item').forEach(btn => btn.classList.remove('active'));
-  if (el.mobileNavLeftBtn) el.mobileNavLeftBtn.style.visibility = 'hidden';
-  if (el.mobileNavRightBtn) el.mobileNavRightBtn.style.visibility = 'hidden';
-
-  if (viewName === 'editor' || viewName === 'home' || viewName === 'mobile-folders') {
-    if (el.mPanelHome) el.mPanelHome.classList.add('active');
-    const tabHome = document.querySelector('.ios-tab-item[data-tab="home"]');
-    if (tabHome) tabHome.classList.add('active');
-    if (el.mobileNavTitle) el.mobileNavTitle.textContent = 'Напоминания';
-    renderMobileHome();
-  } else if (viewName === 'folder' && folderId) {
-    if (el.mPanelListDetail) el.mPanelListDetail.classList.add('active');
-    const tabHome = document.querySelector('.ios-tab-item[data-tab="home"]');
-    if (tabHome) tabHome.classList.add('active');
-    if (el.mobileNavLeftBtn) {
-      el.mobileNavLeftBtn.style.visibility = 'visible';
-      el.mobileNavLeftBtn.textContent = '← Списки';
-    }
-    renderMobileFolderDetail(folderId);
-  } else if (viewName === 'profile') {
-    if (el.mPanelProfile) el.mPanelProfile.classList.add('active');
-    const tabProfile = document.querySelector('.ios-tab-item[data-tab="profile"]');
-    if (tabProfile) tabProfile.classList.add('active');
-    if (el.mobileNavTitle) el.mobileNavTitle.textContent = 'Telegram бот';
-    renderMobileProfile();
-  } else if (viewName === 'settings') {
-    if (el.mPanelSettings) el.mPanelSettings.classList.add('active');
-    const tabSettings = document.querySelector('.ios-tab-item[data-tab="settings"]');
-    if (tabSettings) tabSettings.classList.add('active');
-    if (el.mobileNavTitle) el.mobileNavTitle.textContent = 'Настройки';
-    renderMobileSettings();
-  }
 }
 
-// --- Sidebar Render & Mobile Folder Explorer Render ---
+// --- Sidebar Render ---
 function renderSidebar() {
-  // Sync mobile lists as well
-  renderMobileFolders();
-
   el.foldersList.innerHTML = '';
   
   if (dbData.folders.length === 0) {
@@ -821,631 +734,491 @@ function renderSidebar() {
   });
 }
 
-function renderMobileFolders() {
-  const container = document.getElementById('m-folders-list');
-  if (!container) return;
-  container.innerHTML = '';
-  
-  if (dbData.folders.length === 0) {
-    container.innerHTML = '<div style="color: #8e8e93; text-align: center; padding: 40px 16px; font-style: italic; font-size: 0.9rem;">У вас пока нет папок. Нажмите кнопку Добавить список ниже, чтобы создать.</div>';
-    return;
-  }
-  
-  dbData.folders.forEach(folder => {
-    const activeTasksCount = dbData.items.filter(item => item.folderId === folder.id && item.type === 'task' && !item.completed).length;
-    
-    const row = document.createElement('div');
-    row.className = 'ios-list-row';
-    row.setAttribute('data-id', folder.id);
-    
-    // Colored dot or icon
-    const iconContainer = document.createElement('div');
-    iconContainer.className = 'ios-list-icon-wrap';
-    iconContainer.style.backgroundColor = folder.color + '1a'; // 10% opacity
-    iconContainer.style.color = folder.color;
-    iconContainer.textContent = folder.icon || '📁';
-    
-    const label = document.createElement('span');
-    label.className = 'ios-list-label';
-    label.textContent = folder.name;
-    
-    const rightWrap = document.createElement('div');
-    rightWrap.className = 'ios-list-right';
-    
-    if (activeTasksCount > 0) {
-      const badge = document.createElement('span');
-      badge.className = 'ios-list-badge';
-      badge.textContent = activeTasksCount;
-      rightWrap.appendChild(badge);
-    }
-    
-    const chevron = document.createElement('span');
-    chevron.className = 'ios-list-chevron';
-    chevron.textContent = '›';
-    rightWrap.appendChild(chevron);
-    
-    row.appendChild(iconContainer);
-    row.appendChild(label);
-    row.appendChild(rightWrap);
-    
-    row.addEventListener('click', () => {
-      switchView('folder', folder.id);
-    });
-    
-    container.appendChild(row);
-  });
-}
+function setupTodaySearchAndFilters() {
+  const searchContainer = document.getElementById('today-search-container');
+  const searchInput = document.getElementById('today-search-input');
+  const searchClear = document.getElementById('today-search-clear');
+  const searchToggle = document.getElementById('btn-today-search');
+  const sortToggle = document.getElementById('btn-today-sort');
+  const sortDropdown = document.getElementById('sort-dropdown');
+  const filterToggle = document.getElementById('btn-today-filter-toggle');
+  const filterDropdown = document.getElementById('today-filter-dropdown');
 
-function renderMobileHome() {
-  const todayCount = dbData.items.filter(item => item.type === 'task' && !item.completed && isToday(item.dateTime)).length;
-  const allCount = dbData.items.filter(item => item.type === 'task' && !item.completed).length;
-  const completedCount = dbData.items.filter(item => item.type === 'task' && item.completed).length;
-  
-  if (el.mCountToday) el.mCountToday.textContent = todayCount;
-  if (el.mCountAll) el.mCountAll.textContent = allCount;
-  if (el.mCountCompleted) el.mCountCompleted.textContent = completedCount;
-  
-  const tg = dbData.settings.telegram;
-  const isLinked = tg && tg.isLinked;
-  if (el.mTgStatusDot) {
-    if (isLinked) el.mTgStatusDot.classList.add('connected');
-    else el.mTgStatusDot.classList.remove('connected');
-  }
-  if (el.mTgStatusText) {
-    el.mTgStatusText.textContent = isLinked ? (tg.username ? tg.username : 'Бот вкл.') : 'Бот выкл.';
-  }
-  
-  renderMobileFolders();
-}
+  if (!searchContainer || !searchInput || !searchToggle || !sortToggle || !sortDropdown || !filterToggle || !filterDropdown) return;
 
-function renderMobileFolderDetail(folderId) {
-  const titleEl = document.getElementById('m-list-title');
-  const subtitleEl = document.getElementById('m-list-subtitle');
-  const container = document.getElementById('m-list-tasks-list');
-  const navTitle = document.getElementById('mobile-nav-title');
-
-  if (!titleEl || !subtitleEl || !container) return;
-
-  container.innerHTML = '';
-  
-  let listTitle = '';
-  let listColor = '#0a84ff';
-  let filteredItems = [];
-
-  if (folderId === 'today') {
-    listTitle = 'Сегодня';
-    listColor = '#0a84ff';
-    filteredItems = dbData.items.filter(item => item.type === 'task' && !item.completed && isToday(item.dateTime));
-  } else if (folderId === 'all') {
-    listTitle = 'Все';
-    listColor = '#8e8e93';
-    filteredItems = dbData.items.filter(item => item.type === 'task' && !item.completed);
-  } else if (folderId === 'completed') {
-    listTitle = 'Завершено';
-    listColor = '#30d158';
-    filteredItems = dbData.items.filter(item => item.type === 'task' && item.completed);
-  } else {
-    const folder = dbData.folders.find(f => f.id === folderId);
-    if (!folder) {
-      switchView('home');
-      return;
-    }
-    listTitle = folder.name;
-    listColor = folder.color || '#0a84ff';
-    filteredItems = dbData.items.filter(item => item.folderId === folderId);
-  }
-
-  if (titleEl) {
-    titleEl.textContent = listTitle;
-    titleEl.style.color = listColor;
-  }
-  if (navTitle) {
-    navTitle.textContent = listTitle;
-  }
-
-  const count = filteredItems.length;
-  let subtitleText = '';
-  if (count === 1) subtitleText = '1 напоминание';
-  else if (count > 1 && count < 5) subtitleText = `${count} напоминания`;
-  else subtitleText = `${count} напоминаний`;
-  subtitleEl.textContent = subtitleText;
-
-  if (count === 0) {
-    container.innerHTML = '<div style="color: #8e8e93; text-align: center; padding: 40px 16px; font-style: italic; font-size: 0.9rem;">Нет напоминаний</div>';
-    return;
-  }
-
-  filteredItems.forEach(item => {
-    const row = document.createElement('div');
-    row.className = 'ios-settings-row';
-    row.style.alignItems = 'flex-start';
-    row.style.gap = '12px';
-    row.style.minHeight = 'auto';
-    row.style.padding = '12px 16px';
-    row.setAttribute('data-id', item.id);
-
-    const chk = document.createElement('button');
-    chk.className = `m-task-chk ${item.completed ? 'checked' : ''}`;
-    chk.style.width = '22px';
-    chk.style.height = '22px';
-    chk.style.borderRadius = '50%';
-    chk.style.border = `2px solid ${item.completed ? '#30d158' : '#3a3a3c'}`;
-    chk.style.background = item.completed ? '#30d158' : 'transparent';
-    chk.style.color = '#ffffff';
-    chk.style.display = 'flex';
-    chk.style.alignItems = 'center';
-    chk.style.justifyContent = 'center';
-    chk.style.fontSize = '0.75rem';
-    chk.style.cursor = 'pointer';
-    chk.style.flexShrink = '0';
-    chk.style.marginTop = '2px';
-    chk.innerHTML = item.completed ? '✓' : '';
-
-    chk.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      item.completed = !item.completed;
-      await window.api.database.save(dbData);
-      renderMobileFolderDetail(folderId);
+  // Toggle search input
+  searchToggle.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isActive = searchContainer.classList.toggle('active');
+    if (isActive) {
+      searchInput.focus();
+    } else {
+      searchInput.value = '';
+      if (searchClear) searchClear.style.display = 'none';
       renderTodayTasks();
-      if (activeFolderId) renderFolderView(activeFolderId);
-    });
-
-    const contentBox = document.createElement('div');
-    contentBox.style.flexGrow = '1';
-    contentBox.style.display = 'flex';
-    contentBox.style.flexDirection = 'column';
-    contentBox.style.gap = '4px';
-
-    const titleLabel = document.createElement('span');
-    titleLabel.textContent = item.title;
-    titleLabel.style.fontSize = '0.95rem';
-    titleLabel.style.fontWeight = '500';
-    titleLabel.style.color = '#ffffff';
-    if (item.completed) {
-      titleLabel.style.textDecoration = 'line-through';
-      titleLabel.style.color = '#8e8e93';
     }
-
-    contentBox.appendChild(titleLabel);
-
-    if (item.description) {
-      const descLabel = document.createElement('span');
-      descLabel.textContent = item.description;
-      descLabel.style.fontSize = '0.82rem';
-      descLabel.style.color = '#8e8e93';
-      contentBox.appendChild(descLabel);
-    }
-
-    const metaBox = document.createElement('div');
-    metaBox.style.display = 'flex';
-    metaBox.style.flexWrap = 'wrap';
-    metaBox.style.gap = '8px';
-    metaBox.style.alignItems = 'center';
-    metaBox.style.marginTop = '4px';
-
-    if (item.dateTime) {
-      const dateLabel = document.createElement('span');
-      dateLabel.style.fontSize = '0.78rem';
-      dateLabel.style.color = isOverdue(item.dateTime, item.completed) ? '#ff453a' : '#8e8e93';
-      dateLabel.textContent = formatDisplayDate(item.dateTime);
-      metaBox.appendChild(dateLabel);
-    }
-
-    if (item.tagId) {
-      const tag = dbData.tags.find(t => t.id === item.tagId);
-      if (tag) {
-        const tagBadge = document.createElement('span');
-        tagBadge.style.fontSize = '0.75rem';
-        tagBadge.style.padding = '2px 6px';
-        tagBadge.style.borderRadius = '4px';
-        tagBadge.style.backgroundColor = tag.color + '1a';
-        tagBadge.style.color = tag.color;
-        tagBadge.style.fontWeight = '500';
-        tagBadge.textContent = tag.name;
-        metaBox.appendChild(tagBadge);
-      }
-    }
-
-    if (item.outcomeId) {
-      const outcome = dbData.outcomes.find(o => o.id === item.outcomeId);
-      if (outcome) {
-        const outBadge = document.createElement('span');
-        outBadge.style.fontSize = '0.75rem';
-        outBadge.style.padding = '2px 6px';
-        outBadge.style.borderRadius = '4px';
-        outBadge.style.backgroundColor = outcome.color + '1a';
-        outBadge.style.color = outcome.color;
-        outBadge.style.fontWeight = '500';
-        outBadge.textContent = outcome.name;
-        metaBox.appendChild(outBadge);
-      }
-    }
-
-    if (metaBox.children.length > 0) {
-      contentBox.appendChild(metaBox);
-    }
-
-    row.appendChild(chk);
-    row.appendChild(contentBox);
-
-    row.addEventListener('click', () => {
-      openDetailModal(item);
-    });
-
-    container.appendChild(row);
   });
-}
 
-function renderMobileProfile() {
-  const tg = dbData.settings.telegram;
-  const isLinked = tg && tg.isLinked;
-
-  const statusValEl = document.getElementById('m-tg-status-val');
-  const usernameRow = document.getElementById('m-tg-username-row');
-  const usernameVal = document.getElementById('m-tg-username-val');
-  const chatIdRow = document.getElementById('m-tg-chatid-row');
-  const chatIdVal = document.getElementById('m-tg-chatid-val');
-
-  if (statusValEl) statusValEl.textContent = isLinked ? 'Подключен' : 'Отключен';
-  
-  if (isLinked) {
-    if (usernameRow) usernameRow.style.display = 'flex';
-    if (usernameVal) usernameVal.textContent = tg.username || '-';
-    if (chatIdRow) chatIdRow.style.display = 'flex';
-    if (chatIdVal) chatIdVal.textContent = tg.chatId || '-';
-  } else {
-    if (usernameRow) usernameRow.style.display = 'none';
-    if (chatIdRow) chatIdRow.style.display = 'none';
-  }
-
-  const morningTimeEl = document.getElementById('m-tg-morning-time');
-  const eveningTimeEl = document.getElementById('m-tg-evening-time');
-  const dbAccessEl = document.getElementById('m-chk-tg-db-access');
-
-  if (morningTimeEl) morningTimeEl.value = tg.tgMorningTime || '09:00';
-  if (eveningTimeEl) eveningTimeEl.value = tg.tgEveningTime || '21:00';
-  if (dbAccessEl) dbAccessEl.checked = tg.allowBotDbAccess !== false;
-
-  const unlinkBox = document.getElementById('m-tg-unlink-box');
-  const loginBox = document.getElementById('m-tg-login-box');
-
-  if (isLinked) {
-    if (unlinkBox) unlinkBox.style.display = 'flex';
-    if (loginBox) loginBox.style.display = 'none';
-  } else {
-    if (unlinkBox) unlinkBox.style.display = 'none';
-    if (loginBox) loginBox.style.display = 'block';
-  }
-}
-
-async function handleMobileTelegramConnect() {
-  const tokenInput = document.getElementById('m-tg-token-input');
-  if (!tokenInput) return;
-  const token = tokenInput.value.trim();
-  if (!token) {
-    showToast('Введите токен бота!', true);
-    return;
-  }
-  
-  stopTelegramBackgroundServices();
-  
-  const authCodeBox = document.getElementById('m-tg-auth-code-box');
-  const authCode = document.getElementById('m-tg-auth-code');
-  const deepLink = document.getElementById('m-tg-deep-link');
-
-  if (authCodeBox) authCodeBox.style.display = 'flex';
-  if (authCode) authCode.textContent = '...';
-
-  try {
-    const res = await fetch(`https://api.telegram.org/bot${token}/getMe`);
-    const data = await res.json();
-    
-    if (data.ok && data.result.username) {
-      const botUsername = data.result.username;
-      const code = Math.floor(100000 + Math.random() * 900000).toString();
-      
-      if (authCode) authCode.textContent = code;
-      if (deepLink) {
-        deepLink.href = `https://t.me/${botUsername}?start=${code}`;
-        deepLink.style.display = 'block';
+  searchInput.addEventListener('blur', () => {
+    setTimeout(() => {
+      if (!searchInput.value.trim() && document.activeElement !== searchInput) {
+        searchContainer.classList.remove('active');
       }
-      
-      startHandshakePolling(token, code, botUsername);
-    } else {
-      throw new Error(data.description || 'Не удалось авторизовать токен.');
-    }
-  } catch (err) {
-    if (authCodeBox) authCodeBox.style.display = 'none';
-    isHandshakePollingActive = false;
-    console.error('Connection error:', err);
-    showToast(`Ошибка подключения к боту: ${err.message}`, true);
+    }, 150);
+  });
+
+  if (searchClear) {
+    searchClear.addEventListener('click', (e) => {
+      e.stopPropagation();
+      searchInput.value = '';
+      searchClear.style.display = 'none';
+      renderTodayTasks();
+      searchInput.focus();
+    });
   }
-}
-
-function renderMobileSettings() {
-  const tagsList = document.getElementById('m-tags-manager-list');
-  const outcomesList = document.getElementById('m-outcomes-manager-list');
-
-  if (tagsList) {
-    tagsList.innerHTML = '';
-    if (dbData.tags.length === 0) {
-      tagsList.innerHTML = '<div style="color: #8e8e93; text-align: center; padding: 20px; font-style: italic; font-size: 0.85rem;">Нет тегов</div>';
-    } else {
-      dbData.tags.forEach(tag => {
-        const row = document.createElement('div');
-        row.className = 'ios-settings-row';
-        row.style.flexDirection = 'column';
-        row.style.alignItems = 'stretch';
-        row.style.gap = '8px';
-
-        const mainRow = document.createElement('div');
-        mainRow.style.display = 'flex';
-        mainRow.style.alignItems = 'center';
-        mainRow.style.justifyContent = 'space-between';
-
-        const left = document.createElement('div');
-        left.style.display = 'flex';
-        left.style.alignItems = 'center';
-        left.style.gap = '8px';
-
-        const dot = document.createElement('span');
-        dot.style.display = 'inline-block';
-        dot.style.width = '12px';
-        dot.style.height = '12px';
-        dot.style.borderRadius = '50%';
-        dot.style.backgroundColor = tag.color;
-
-        const nameLabel = document.createElement('span');
-        nameLabel.textContent = tag.name;
-        nameLabel.style.fontSize = '0.95rem';
-
-        left.appendChild(dot);
-        left.appendChild(nameLabel);
-        mainRow.appendChild(left);
-
-        const actions = document.createElement('div');
-        actions.style.display = 'flex';
-        actions.style.gap = '12px';
-
-        const editBtn = document.createElement('button');
-        editBtn.style.background = 'none';
-        editBtn.style.border = 'none';
-        editBtn.style.cursor = 'pointer';
-        editBtn.textContent = '✏️';
-        editBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          openTagEditModal(tag);
-        });
-
-        const delBtn = document.createElement('button');
-        delBtn.style.background = 'none';
-        delBtn.style.border = 'none';
-        delBtn.style.cursor = 'pointer';
-        delBtn.textContent = '🗑️';
-        delBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          handleDeleteTag(tag.id);
-        });
-
-        actions.appendChild(editBtn);
-        actions.appendChild(delBtn);
-        mainRow.appendChild(actions);
-        row.appendChild(mainRow);
-
-        const subtagsRow = document.createElement('div');
-        subtagsRow.style.display = 'flex';
-        subtagsRow.style.flexWrap = 'wrap';
-        subtagsRow.style.gap = '6px';
-        subtagsRow.style.paddingLeft = '20px';
-
-        tag.subtags.forEach(sub => {
-          const chip = document.createElement('span');
-          chip.className = 'subtag-chip-edit';
-          chip.style.display = 'inline-flex';
-          chip.style.alignItems = 'center';
-          chip.style.gap = '4px';
-          chip.style.fontSize = '0.78rem';
-          chip.style.backgroundColor = 'rgba(255,255,255,0.06)';
-          chip.style.padding = '2px 8px';
-          chip.style.borderRadius = '12px';
-          chip.textContent = sub;
-
-          const removeSub = document.createElement('button');
-          removeSub.style.background = 'none';
-          removeSub.style.border = 'none';
-          removeSub.style.color = '#ff453a';
-          removeSub.style.cursor = 'pointer';
-          removeSub.style.fontSize = '0.8rem';
-          removeSub.style.padding = '0';
-          removeSub.textContent = '×';
-          removeSub.addEventListener('click', () => {
-            handleRemoveSubtag(tag.id, sub);
-          });
-
-          chip.appendChild(removeSub);
-          subtagsRow.appendChild(chip);
-        });
-
-        const addSubBtn = document.createElement('button');
-        addSubBtn.style.background = 'none';
-        addSubBtn.style.border = 'none';
-        addSubBtn.style.color = '#0a84ff';
-        addSubBtn.style.fontSize = '0.78rem';
-        addSubBtn.style.cursor = 'pointer';
-        addSubBtn.textContent = '+ подтег';
-        addSubBtn.addEventListener('click', () => {
-          const input = document.createElement('input');
-          input.type = 'text';
-          input.placeholder = 'Имя';
-          input.style.fontSize = '0.78rem';
-          input.style.width = '60px';
-          input.style.background = 'rgba(255,255,255,0.1)';
-          input.style.border = 'none';
-          input.style.color = '#ffffff';
-          input.style.borderRadius = '4px';
-          input.style.padding = '2px 4px';
-          input.style.outline = 'none';
-
-          const saveSub = () => {
-            const val = input.value.trim();
-            if (val) {
-              if (!tag.subtags.includes(val)) {
-                tag.subtags.push(val);
-                saveData();
-                renderMobileSettings();
-                renderSettingsView();
-              } else {
-                showToast('Такой подтег уже существует!', true);
-                renderMobileSettings();
-              }
-            } else {
-              renderMobileSettings();
-            }
-          };
-
-          input.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') saveSub();
-            else if (e.key === 'Escape') renderMobileSettings();
-          });
-          input.addEventListener('blur', () => saveSub());
-          
-          addSubBtn.replaceWith(input);
-          input.focus();
-        });
-
-        subtagsRow.appendChild(addSubBtn);
-        row.appendChild(subtagsRow);
-
-        tagsList.appendChild(row);
-      });
-    }
-  }
-
-  if (outcomesList) {
-    outcomesList.innerHTML = '';
-    if (dbData.outcomes.length === 0) {
-      outcomesList.innerHTML = '<div style="color: #8e8e93; text-align: center; padding: 20px; font-style: italic; font-size: 0.85rem;">Нет исходов</div>';
-    } else {
-      dbData.outcomes.forEach(out => {
-        const row = document.createElement('div');
-        row.className = 'ios-settings-row';
-
-        const left = document.createElement('div');
-        left.style.display = 'flex';
-        left.style.alignItems = 'center';
-        left.style.gap = '8px';
-
-        const dot = document.createElement('span');
-        dot.style.display = 'inline-block';
-        dot.style.width = '12px';
-        dot.style.height = '12px';
-        dot.style.borderRadius = '50%';
-        dot.style.backgroundColor = out.color;
-
-        const nameLabel = document.createElement('span');
-        nameLabel.textContent = out.name;
-        nameLabel.style.fontSize = '0.95rem';
-
-        left.appendChild(dot);
-        left.appendChild(nameLabel);
-        row.appendChild(left);
-
-        const actions = document.createElement('div');
-        actions.style.display = 'flex';
-        actions.style.gap = '12px';
-
-        const editBtn = document.createElement('button');
-        editBtn.style.background = 'none';
-        editBtn.style.border = 'none';
-        editBtn.style.cursor = 'pointer';
-        editBtn.textContent = '✏️';
-        editBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          openOutcomeEditModal(out);
-        });
-
-        const delBtn = document.createElement('button');
-        delBtn.style.background = 'none';
-        delBtn.style.border = 'none';
-        delBtn.style.cursor = 'pointer';
-        delBtn.textContent = '🗑️';
-        delBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          handleDeleteOutcome(out.id);
-        });
-
-        actions.appendChild(editBtn);
-        actions.appendChild(delBtn);
-        row.appendChild(actions);
-
-        outcomesList.appendChild(row);
-      });
-    }
-  }
-}
-
-function setupMobileSearch() {
-  const searchInput = document.getElementById('mobile-search-input');
-  if (!searchInput) return;
 
   searchInput.addEventListener('input', () => {
-    const q = searchInput.value.toLowerCase().trim();
-    const folderListContainer = document.getElementById('m-folders-list');
-    const headerTitle = document.querySelector('.ios-section-header');
-
-    if (!q) {
-      if (headerTitle) headerTitle.textContent = 'Мои списки';
-      renderMobileFolders();
-      return;
+    const q = searchInput.value.trim();
+    if (searchClear) {
+      searchClear.style.display = q ? 'flex' : 'none';
     }
+    renderTodayTasks();
+  });
 
-    if (headerTitle) headerTitle.textContent = 'Результаты поиска';
+  // Toggle sort dropdown
+  sortToggle.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isShown = sortDropdown.style.display === 'block';
+    
+    // Close filter dropdown
+    filterDropdown.style.display = 'none';
+    filterToggle.parentElement.classList.remove('active');
 
-    const matches = dbData.items.filter(item => 
-      item.type === 'task' && 
-      (item.title.toLowerCase().includes(q) || (item.description && item.description.toLowerCase().includes(q)))
-    );
-
-    if (folderListContainer) {
-      folderListContainer.innerHTML = '';
-      if (matches.length === 0) {
-        folderListContainer.innerHTML = '<div style="color: #8e8e93; text-align: center; padding: 20px; font-style: italic; font-size: 0.85rem;">Ничего не найдено</div>';
-        return;
-      }
-
-      matches.forEach(item => {
-        const row = document.createElement('div');
-        row.className = 'ios-list-row';
-        row.style.justifyContent = 'flex-start';
-        row.style.gap = '12px';
-        
-        const dot = document.createElement('span');
-        dot.style.display = 'inline-block';
-        dot.style.width = '8px';
-        dot.style.height = '8px';
-        dot.style.borderRadius = '50%';
-        const folder = dbData.folders.find(f => f.id === item.folderId);
-        dot.style.backgroundColor = folder ? folder.color : '#8e8e93';
-        
-        const label = document.createElement('span');
-        label.className = 'ios-list-label';
-        label.textContent = item.title;
-        if (item.completed) {
-          label.style.textDecoration = 'line-through';
-          label.style.color = '#8e8e93';
-        }
-        
-        row.appendChild(dot);
-        row.appendChild(label);
-        
-        row.addEventListener('click', () => {
-          openDetailModal(item);
-        });
-
-        folderListContainer.appendChild(row);
-      });
+    sortDropdown.style.display = isShown ? 'none' : 'block';
+    sortToggle.parentElement.classList.toggle('active', !isShown);
+    if (!isShown) {
+      renderTodaySortDropdown();
     }
   });
+
+  // Toggle filter dropdown
+  filterToggle.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isShown = filterDropdown.style.display === 'block';
+
+    // Close sort dropdown
+    sortDropdown.style.display = 'none';
+    sortToggle.parentElement.classList.remove('active');
+
+    filterDropdown.style.display = isShown ? 'none' : 'block';
+    filterToggle.parentElement.classList.toggle('active', !isShown);
+    if (!isShown) {
+      renderTodayFilterDropdown();
+    }
+  });
+
+  // Close dropdowns when clicking outside
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#today-sort-container')) {
+      sortDropdown.style.display = 'none';
+      sortToggle.parentElement.classList.remove('active');
+    }
+    if (!e.target.closest('#today-filter-container')) {
+      filterDropdown.style.display = 'none';
+      filterToggle.parentElement.classList.remove('active');
+    }
+  });
+}
+
+function renderTodaySortDropdown() {
+  const dropdown = document.getElementById('sort-dropdown');
+  if (!dropdown) return;
+  dropdown.innerHTML = '';
+
+  const options = [
+    { key: 'creation', label: 'По времени создания' },
+    { key: 'folder', label: 'По папкам' },
+    { key: 'tags', label: 'По тегам/подтегам' }
+  ];
+
+  options.forEach(opt => {
+    const isActive = activeSortOption === opt.key;
+    const btn = document.createElement('button');
+    btn.className = 'sort-option' + (isActive ? ' active' : '');
+    
+    let arrow = '';
+    if (isActive) {
+      arrow = activeSortDirection === 'desc' ? ' ↓' : ' ↑';
+    }
+    btn.innerHTML = `${isActive ? '✓ ' : ''}${opt.label}${arrow}`;
+    
+    btn.addEventListener('click', () => {
+      if (isActive) {
+        // Toggle direction
+        activeSortDirection = activeSortDirection === 'desc' ? 'asc' : 'desc';
+      } else {
+        activeSortOption = opt.key;
+        // Set default direction
+        activeSortDirection = opt.key === 'creation' ? 'desc' : 'asc';
+      }
+      renderTodaySortDropdown();
+      renderTodayTasks();
+      
+      // Close dropdown
+      dropdown.style.display = 'none';
+      document.getElementById('btn-today-sort').parentElement.classList.remove('active');
+    });
+    
+    dropdown.appendChild(btn);
+  });
+}
+
+function renderTodayFilterDropdown() {
+  const dropdown = document.getElementById('today-filter-dropdown');
+  if (!dropdown) return;
+  dropdown.innerHTML = '';
+
+  // Calculate todayItems to compute correct count of matches for Today view
+  const todayItems = dbData.items.filter(item => {
+    if (item.type === 'task') {
+      return isToday(item.dateTime);
+    } else if (item.type === 'record') {
+      return isToday(item.createdAt);
+    }
+    return false;
+  });
+
+  // 1. Folders Group
+  const foldersGroup = document.createElement('div');
+  foldersGroup.className = 'filter-dropdown-group';
+  foldersGroup.innerHTML = '<div class="filter-dropdown-group-title">Папки</div>';
+
+  dbData.folders.forEach(folder => {
+    const isActive = activeFilters.folders.includes(folder.id);
+    const count = todayItems.filter(item => item.folderId === folder.id).length;
+    const item = document.createElement('button');
+    item.className = 'filter-dropdown-item' + (isActive ? ' active' : '');
+    item.innerHTML = `
+      <div class="filter-dropdown-item-meta">
+        <span>${folder.icon || '📁'}</span>
+        <span>${folder.name} (${count})</span>
+      </div>
+      <span class="filter-dropdown-checkmark">✓</span>
+    `;
+    item.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (isActive) {
+        activeFilters.folders = activeFilters.folders.filter(id => id !== folder.id);
+      } else {
+        activeFilters.folders.push(folder.id);
+      }
+      renderTodayFilterDropdown();
+      renderTodayTasks();
+    });
+    foldersGroup.appendChild(item);
+  });
+  dropdown.appendChild(foldersGroup);
+
+  // 2. Tags Group
+  const tagsGroup = document.createElement('div');
+  tagsGroup.className = 'filter-dropdown-group';
+  tagsGroup.innerHTML = '<div class="filter-dropdown-group-title">Теги</div>';
+
+  const sortedTags = [...dbData.tags].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  sortedTags.forEach(tag => {
+    const isActive = activeFilters.tags.includes(tag.id);
+    const count = todayItems.filter(item => item.tags && item.tags.includes(tag.id)).length;
+    const item = document.createElement('button');
+    item.className = 'filter-dropdown-item' + (isActive ? ' active' : '');
+    item.innerHTML = `
+      <div class="filter-dropdown-item-meta">
+        <span class="tag-color-indicator" style="background-color: ${tag.color}; width: 8px; height: 8px; border-radius: 50%; display: inline-block;"></span>
+        <span>${tag.name} (${count})</span>
+      </div>
+      <span class="filter-dropdown-checkmark">✓</span>
+    `;
+    item.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (isActive) {
+        activeFilters.tags = activeFilters.tags.filter(id => id !== tag.id);
+      } else {
+        activeFilters.tags.push(tag.id);
+      }
+      renderTodayFilterDropdown();
+      renderTodayTasks();
+    });
+    tagsGroup.appendChild(item);
+  });
+  dropdown.appendChild(tagsGroup);
+
+  // 3. Subtags Group
+  const subtagsGroup = document.createElement('div');
+  subtagsGroup.className = 'filter-dropdown-group';
+  subtagsGroup.innerHTML = '<div class="filter-dropdown-group-title">Подтеги</div>';
+
+  const allSubtagsSet = new Set();
+  dbData.tags.forEach(tag => {
+    if (tag.subtags) {
+      tag.subtags.forEach(sub => allSubtagsSet.add(sub));
+    }
+  });
+  const sortedSubtags = Array.from(allSubtagsSet).sort((a, b) => a.localeCompare(b, 'ru'));
+
+  if (sortedSubtags.length === 0) {
+    subtagsGroup.innerHTML += '<div style="color: var(--text-dark); font-size: 0.75rem; font-style: italic; padding: 4px 8px;">Нет подтегов</div>';
+  } else {
+    sortedSubtags.forEach(sub => {
+      const isActive = activeFilters.subtags.includes(sub);
+      const count = todayItems.filter(item => item.subtags && item.subtags.includes(sub)).length;
+      const item = document.createElement('button');
+      item.className = 'filter-dropdown-item' + (isActive ? ' active' : '');
+      item.innerHTML = `
+        <div class="filter-dropdown-item-meta">
+          <span>#</span>
+          <span>${sub} (${count})</span>
+        </div>
+        <span class="filter-dropdown-checkmark">✓</span>
+      `;
+      item.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (isActive) {
+          activeFilters.subtags = activeFilters.subtags.filter(s => s !== sub);
+        } else {
+          activeFilters.subtags.push(sub);
+        }
+        renderTodayFilterDropdown();
+        renderTodayTasks();
+      });
+      subtagsGroup.appendChild(item);
+    });
+  }
+  dropdown.appendChild(subtagsGroup);
+}
+
+function setupFolderSearchAndFilters() {
+  const searchContainer = document.getElementById('folder-search-container');
+  const searchInput = document.getElementById('folder-search-input');
+  const searchClear = document.getElementById('folder-search-clear');
+  const searchToggle = document.getElementById('btn-folder-search');
+  const sortToggle = document.getElementById('btn-folder-sort');
+  const sortDropdown = document.getElementById('folder-sort-dropdown');
+  const filterToggle = document.getElementById('btn-folder-filter-toggle');
+  const filterDropdown = document.getElementById('folder-filter-dropdown');
+
+  if (!searchContainer || !searchInput || !searchToggle || !sortToggle || !sortDropdown || !filterToggle || !filterDropdown) return;
+
+  // Toggle search input
+  searchToggle.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isActive = searchContainer.classList.toggle('active');
+    if (isActive) {
+      searchInput.focus();
+    } else {
+      searchInput.value = '';
+      if (searchClear) searchClear.style.display = 'none';
+      renderFolderView(activeFolderId);
+    }
+  });
+
+  searchInput.addEventListener('blur', () => {
+    setTimeout(() => {
+      if (!searchInput.value.trim() && document.activeElement !== searchInput) {
+        searchContainer.classList.remove('active');
+      }
+    }, 150);
+  });
+
+  if (searchClear) {
+    searchClear.addEventListener('click', (e) => {
+      e.stopPropagation();
+      searchInput.value = '';
+      searchClear.style.display = 'none';
+      renderFolderView(activeFolderId);
+      searchInput.focus();
+    });
+  }
+
+  searchInput.addEventListener('input', () => {
+    const q = searchInput.value.trim();
+    if (searchClear) {
+      searchClear.style.display = q ? 'flex' : 'none';
+    }
+    renderFolderView(activeFolderId);
+  });
+
+  // Toggle sort dropdown
+  sortToggle.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isShown = sortDropdown.style.display === 'block';
+    
+    // Close filter dropdown
+    filterDropdown.style.display = 'none';
+    filterToggle.parentElement.classList.remove('active');
+    
+    sortDropdown.style.display = isShown ? 'none' : 'block';
+    sortToggle.parentElement.classList.toggle('active', !isShown);
+    if (!isShown) {
+      renderFolderSortDropdown();
+    }
+  });
+
+  // Toggle filter dropdown
+  filterToggle.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isShown = filterDropdown.style.display === 'block';
+
+    // Close sort dropdown
+    sortDropdown.style.display = 'none';
+    sortToggle.parentElement.classList.remove('active');
+    
+    filterDropdown.style.display = isShown ? 'none' : 'block';
+    filterToggle.parentElement.classList.toggle('active', !isShown);
+    if (!isShown) {
+      renderFolderFilterDropdown();
+    }
+  });
+
+  // Close dropdowns when clicking outside
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#folder-sort-container')) {
+      sortDropdown.style.display = 'none';
+      sortToggle.parentElement.classList.remove('active');
+    }
+    if (!e.target.closest('#folder-filter-container')) {
+      filterDropdown.style.display = 'none';
+      filterToggle.parentElement.classList.remove('active');
+    }
+  });
+}
+
+function renderFolderSortDropdown() {
+  const dropdown = document.getElementById('folder-sort-dropdown');
+  if (!dropdown) return;
+  dropdown.innerHTML = '';
+
+  const options = [
+    { key: 'creation', label: 'По времени создания' },
+    { key: 'tags', label: 'По тегам/подтегам' }
+  ];
+
+  options.forEach(opt => {
+    const isActive = folderActiveSortOption === opt.key;
+    const btn = document.createElement('button');
+    btn.className = 'sort-option' + (isActive ? ' active' : '');
+    
+    let arrow = '';
+    if (isActive) {
+      arrow = folderActiveSortDirection === 'desc' ? ' ↓' : ' ↑';
+    }
+    btn.innerHTML = `${isActive ? '✓ ' : ''}${opt.label}${arrow}`;
+    
+    btn.addEventListener('click', () => {
+      if (isActive) {
+        folderActiveSortDirection = folderActiveSortDirection === 'desc' ? 'asc' : 'desc';
+      } else {
+        folderActiveSortOption = opt.key;
+        folderActiveSortDirection = opt.key === 'creation' ? 'desc' : 'asc';
+      }
+      renderFolderSortDropdown();
+      renderFolderView(activeFolderId);
+      
+      dropdown.style.display = 'none';
+      document.getElementById('btn-folder-sort').parentElement.classList.remove('active');
+    });
+    
+    dropdown.appendChild(btn);
+  });
+}
+
+function renderFolderFilterDropdown() {
+  const dropdown = document.getElementById('folder-filter-dropdown');
+  if (!dropdown) return;
+  dropdown.innerHTML = '';
+
+  const folderItems = dbData.items.filter(item => {
+    if (item.folderId !== activeFolderId) return false;
+    if (item.type === 'task') {
+      return isToday(item.dateTime);
+    } else if (item.type === 'record') {
+      return isToday(item.createdAt);
+    }
+    return false;
+  });
+
+  // 1. Tags Group
+  const tagsGroup = document.createElement('div');
+  tagsGroup.className = 'filter-dropdown-group';
+  tagsGroup.innerHTML = '<div class="filter-dropdown-group-title">Теги</div>';
+
+  const sortedTags = [...dbData.tags].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  sortedTags.forEach(tag => {
+    const isActive = folderActiveFilters.tags.includes(tag.id);
+    const count = folderItems.filter(item => item.tags && item.tags.includes(tag.id)).length;
+    const item = document.createElement('button');
+    item.className = 'filter-dropdown-item' + (isActive ? ' active' : '');
+    item.innerHTML = `
+      <div class="filter-dropdown-item-meta">
+        <span class="tag-color-indicator" style="background-color: ${tag.color}; width: 8px; height: 8px; border-radius: 50%; display: inline-block;"></span>
+        <span>${tag.name} (${count})</span>
+      </div>
+      <span class="filter-dropdown-checkmark">✓</span>
+    `;
+    item.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (isActive) {
+        folderActiveFilters.tags = folderActiveFilters.tags.filter(id => id !== tag.id);
+      } else {
+        folderActiveFilters.tags.push(tag.id);
+      }
+      renderFolderFilterDropdown();
+      renderFolderView(activeFolderId);
+    });
+    tagsGroup.appendChild(item);
+  });
+  dropdown.appendChild(tagsGroup);
+
+  // 2. Subtags Group
+  const subtagsGroup = document.createElement('div');
+  subtagsGroup.className = 'filter-dropdown-group';
+  subtagsGroup.innerHTML = '<div class="filter-dropdown-group-title">Подтеги</div>';
+
+  const allSubtagsSet = new Set();
+  dbData.tags.forEach(tag => {
+    if (tag.subtags) {
+      tag.subtags.forEach(sub => allSubtagsSet.add(sub));
+    }
+  });
+  const sortedSubtags = Array.from(allSubtagsSet).sort((a, b) => a.localeCompare(b, 'ru'));
+
+  if (sortedSubtags.length === 0) {
+    subtagsGroup.innerHTML += '<div style="color: var(--text-dark); font-size: 0.75rem; font-style: italic; padding: 4px 8px;">Нет подтегов</div>';
+  } else {
+    sortedSubtags.forEach(sub => {
+      const isActive = folderActiveFilters.subtags.includes(sub);
+      const count = folderItems.filter(item => item.subtags && item.subtags.includes(sub)).length;
+      const item = document.createElement('button');
+      item.className = 'filter-dropdown-item' + (isActive ? ' active' : '');
+      item.innerHTML = `
+        <div class="filter-dropdown-item-meta">
+          <span>#</span>
+          <span>${sub} (${count})</span>
+        </div>
+        <span class="filter-dropdown-checkmark">✓</span>
+      `;
+      item.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (isActive) {
+          folderActiveFilters.subtags = folderActiveFilters.subtags.filter(s => s !== sub);
+        } else {
+          folderActiveFilters.subtags.push(sub);
+        }
+        renderFolderFilterDropdown();
+        renderFolderView(activeFolderId);
+      });
+      subtagsGroup.appendChild(item);
+    });
+  }
+  dropdown.appendChild(subtagsGroup);
 }
 
 function formatRussianTodayHeader() {
@@ -1524,6 +1297,69 @@ function showConfirm(message, title = 'Подтверждение') {
   });
 }
 
+function checkForDuplicate(title, excludeId = null) {
+  if (!title) return null;
+  const lowerTitle = title.toLowerCase().trim();
+  return dbData.items.find(item => {
+    if (excludeId && item.id === excludeId) return false;
+    if (!item.title) return false;
+    return item.title.toLowerCase().trim() === lowerTitle;
+  });
+}
+
+function showDuplicateChoiceModal(existingItem) {
+  return new Promise((resolve) => {
+    const modal = el.modalDuplicateChoice;
+    const btnCancel = el.btnDuplicateCancel;
+    const btnMove = el.btnDuplicateMove;
+    const btnCreate = el.btnDuplicateCreate;
+    const btnClose = el.modalDuplicateClose;
+    const previewContainer = el.duplicateItemPreview;
+    
+    // Clear and render preview
+    previewContainer.innerHTML = '';
+    const card = createItemCard(existingItem, true);
+    previewContainer.appendChild(card);
+    
+    modal.style.display = 'flex';
+    modal.classList.add('active');
+    btnCancel.focus();
+    
+    const cleanup = (value) => {
+      modal.classList.remove('active');
+      modal.style.display = 'none';
+      btnCreate.removeEventListener('click', onCreate);
+      btnMove.removeEventListener('click', onMove);
+      btnCancel.removeEventListener('click', onCancel);
+      btnClose.removeEventListener('click', onCancel);
+      modal.removeEventListener('click', onOverlayClick);
+      document.removeEventListener('keydown', onKeyDown);
+      resolve(value);
+    };
+    
+    const onCreate = () => cleanup('duplicate');
+    const onMove = () => cleanup('move');
+    const onCancel = () => cleanup('cancel');
+    const onOverlayClick = (e) => {
+      if (e.target === modal) {
+        cleanup('cancel');
+      }
+    };
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        cleanup('cancel');
+      }
+    };
+    
+    btnCreate.addEventListener('click', onCreate);
+    btnMove.addEventListener('click', onMove);
+    btnCancel.addEventListener('click', onCancel);
+    btnClose.addEventListener('click', onCancel);
+    modal.addEventListener('click', onOverlayClick);
+    document.addEventListener('keydown', onKeyDown);
+  });
+}
+
 function copyTextToClipboard(text, cardElement) {
   window.api.system.writeToClipboard(text);
   showToast('Скопировано в буфер обмена!');
@@ -1556,7 +1392,7 @@ function renderMarkdown(text) {
 }
 
 // --- Item Cards Rendering Helper ---
-function createItemCard(item) {
+function createItemCard(item, showFolderBadge = false) {
   const card = document.createElement('div');
   card.className = `item-card ${item.completed ? 'completed' : ''}`;
   card.setAttribute('data-id', item.id);
@@ -1579,6 +1415,15 @@ function createItemCard(item) {
     cb.addEventListener('click', (e) => {
       e.stopPropagation();
       item.completed = !item.completed;
+      const lastColId = dbData.boardColumns?.[dbData.boardColumns.length - 1]?.id || 'col4';
+      const firstColId = dbData.boardColumns?.[0]?.id || 'col1';
+      if (item.completed) {
+        item.completedAt = new Date().toISOString();
+        item.columnId = lastColId;
+      } else {
+        item.completedAt = null;
+        item.columnId = firstColId;
+      }
       saveData();
     });
     card.appendChild(cb);
@@ -1645,26 +1490,59 @@ function createItemCard(item) {
     metaRow.appendChild(dateBadge);
   }
   
-  // Tag Badges
+  // Folder Badge (if requested)
+  if (showFolderBadge && folder) {
+    const fBadge = document.createElement('span');
+    fBadge.className = 'folder-badge';
+    fBadge.style.backgroundColor = folder.color + '15'; // ~8% opacity
+    fBadge.style.color = folder.color;
+    fBadge.style.border = `1px solid ${folder.color}30`;
+    fBadge.innerHTML = `<span style="margin-right: 2px;">${folder.icon || '📁'}</span> ${escapeHtml(folder.name)}`;
+    metaRow.appendChild(fBadge);
+  }
+  
+  // Tag & Subtag Badges
+  const renderedSubtags = new Set();
+  
   item.tags.forEach(tagId => {
     const tag = dbData.tags.find(t => t.id === tagId);
     if (tag) {
-      const tagBadge = document.createElement('span');
-      tagBadge.className = 'tag-badge';
-      tagBadge.style.backgroundColor = tag.color + '20';
-      tagBadge.style.color = tag.color;
-      tagBadge.style.border = `1px solid ${tag.color}40`;
-      tagBadge.textContent = tag.name;
-      metaRow.appendChild(tagBadge);
+      const activeSubtags = item.subtags.filter(s => tag.subtags && tag.subtags.includes(s));
+      if (activeSubtags.length > 0) {
+        activeSubtags.forEach(sub => {
+          const subBadge = document.createElement('span');
+          subBadge.className = 'subtag-badge';
+          subBadge.style.backgroundColor = tag.color + '20';
+          subBadge.style.color = tag.color;
+          subBadge.style.border = `1px solid ${tag.color}40`;
+          subBadge.textContent = sub;
+          metaRow.appendChild(subBadge);
+          renderedSubtags.add(sub);
+        });
+      } else {
+        const tagBadge = document.createElement('span');
+        tagBadge.className = 'tag-badge';
+        tagBadge.style.backgroundColor = tag.color + '20';
+        tagBadge.style.color = tag.color;
+        tagBadge.style.border = `1px solid ${tag.color}40`;
+        tagBadge.textContent = tag.name;
+        metaRow.appendChild(tagBadge);
+      }
     }
   });
   
-  // Subtag Badges
-  item.subtags.forEach(sub => {
-    const subBadge = document.createElement('span');
-    subBadge.className = 'subtag-badge';
-    subBadge.textContent = sub;
-    metaRow.appendChild(subBadge);
+  (item.subtags || []).forEach(sub => {
+    if (!renderedSubtags.has(sub)) {
+      const parentTag = dbData.tags.find(t => t.subtags && t.subtags.includes(sub));
+      const color = parentTag ? parentTag.color : '#8e8e93';
+      const subBadge = document.createElement('span');
+      subBadge.className = 'subtag-badge';
+      subBadge.style.backgroundColor = color + '20';
+      subBadge.style.color = color;
+      subBadge.style.border = `1px solid ${color}40`;
+      subBadge.textContent = sub;
+      metaRow.appendChild(subBadge);
+    }
   });
   
   // Outcome Badge / Action (CRM feature)
@@ -1732,14 +1610,16 @@ function createItemCard(item) {
     editBtn.style.opacity = '0.7';
     deleteBtn.style.opacity = '0.7';
   });
-  // Card-wide click for mobile viewports to open detail modal
+  card.addEventListener('mouseleave', () => {
+    editBtn.style.opacity = '0';
+    deleteBtn.style.opacity = '0';
+  });
+  // Card-wide click to open view detail modal (excluding title, description, or buttons/badges click)
   card.addEventListener('click', (e) => {
-    if (e.target.closest('.checkbox-container') || e.target.closest('.outcome-badge') || e.target.closest('.btn-outcome-action') || e.target.closest('.action-icon-btn')) {
+    if (e.target.closest('.checkbox-container') || e.target.closest('.outcome-badge') || e.target.closest('.btn-outcome-action') || e.target.closest('.action-icon-btn') || e.target.closest('.item-title') || e.target.closest('.item-description')) {
       return;
     }
-    if (window.innerWidth <= 768) {
-      openDetailModal(item);
-    }
+    openViewDetailModal(item);
   });
   
   return card;
@@ -1749,17 +1629,185 @@ function createItemCard(item) {
 function renderTodayTasks() {
   el.todayTasksList.innerHTML = '';
   
-  const todayTasks = dbData.items.filter(item => {
-    return item.type === 'task' && !item.completed && isToday(item.dateTime);
+  const todayItems = dbData.items.filter(item => {
+    if (item.type === 'task') {
+      return isToday(item.dateTime);
+    } else if (item.type === 'record') {
+      return isToday(item.createdAt);
+    }
+    return false;
   });
-  
-  if (todayTasks.length === 0) {
-    el.todayTasksList.innerHTML = '<div style="color: var(--text-dark); font-style: italic; font-size: 0.9rem;">Нет запланированных задач на сегодня</div>';
+
+  const activeFiltersRow = document.getElementById('today-active-filters-row');
+  if (activeFiltersRow) {
+    activeFiltersRow.innerHTML = '';
+    
+    const hasActiveFilters = activeFilters.folders.length > 0 || activeFilters.tags.length > 0 || activeFilters.subtags.length > 0;
+    activeFiltersRow.style.display = hasActiveFilters ? 'flex' : 'none';
+
+    // 1. Folders Active Chips
+    activeFilters.folders.forEach(fId => {
+      const folder = dbData.folders.find(f => f.id === fId);
+      if (!folder) return;
+      const chip = document.createElement('div');
+      chip.className = 'filter-chip active';
+      chip.innerHTML = `${folder.icon || '📁'} ${folder.name} &times;`;
+      
+      const folderColor = folder.color || '#3b82f6';
+      chip.style.setProperty('--active-bg', folderColor);
+      chip.style.setProperty('--active-border', folderColor);
+      chip.style.setProperty('--active-shadow', `${folderColor}40`);
+      
+      chip.addEventListener('click', () => {
+        activeFilters.folders = activeFilters.folders.filter(id => id !== fId);
+        renderTodayTasks();
+      });
+      activeFiltersRow.appendChild(chip);
+    });
+
+    // 2. Tags Active Chips
+    activeFilters.tags.forEach(tId => {
+      const tag = dbData.tags.find(t => t.id === tId);
+      if (!tag) return;
+      const chip = document.createElement('div');
+      chip.className = 'filter-chip active';
+      chip.innerHTML = `🏷️ ${tag.name} &times;`;
+      
+      const tagColor = tag.color || '#8b5cf6';
+      chip.style.setProperty('--active-bg', '#ffffff');
+      chip.style.setProperty('--active-border', tagColor);
+      chip.style.setProperty('--active-text', '#0a0b10');
+      chip.style.setProperty('--active-shadow', `${tagColor}40`);
+      chip.style.border = `2px solid ${tagColor}`;
+      
+      chip.addEventListener('click', () => {
+        activeFilters.tags = activeFilters.tags.filter(id => id !== tId);
+        renderTodayTasks();
+      });
+      activeFiltersRow.appendChild(chip);
+    });
+
+    // 3. Subtags Active Chips
+    activeFilters.subtags.forEach(sub => {
+      const chip = document.createElement('div');
+      chip.className = 'filter-chip active';
+      chip.innerHTML = `# ${sub} &times;`;
+      
+      const parentTag = dbData.tags.find(t => t.subtags && t.subtags.includes(sub));
+      const tagColor = parentTag ? parentTag.color : '#6b7280';
+      chip.style.setProperty('--active-bg', 'rgba(255, 255, 255, 0.08)');
+      chip.style.setProperty('--active-border', tagColor);
+      chip.style.setProperty('--active-text', tagColor);
+      chip.style.setProperty('--active-shadow', `${tagColor}30`);
+      chip.style.border = `1.5px solid ${tagColor}`;
+      
+      chip.addEventListener('click', () => {
+        activeFilters.subtags = activeFilters.subtags.filter(s => s !== sub);
+        renderTodayTasks();
+      });
+      activeFiltersRow.appendChild(chip);
+    });
+  }
+
+  if (todayItems.length === 0) {
+    el.todayTasksList.innerHTML = '<div style="color: var(--text-dark); font-style: italic; font-size: 0.9rem;">Нет запланированных задач или записей на сегодня</div>';
     return;
   }
+
+  // Filter items
+  let filteredItems = todayItems;
+
+  // 1. Filter by Search Query
+  const searchInput = document.getElementById('today-search-input');
+  const q = searchInput ? searchInput.value.toLowerCase().trim() : '';
+  if (q) {
+    filteredItems = filteredItems.filter(item => 
+      (item.title && item.title.toLowerCase().includes(q)) || 
+      (item.description && item.description.toLowerCase().includes(q))
+    );
+  }
+
+  // 2. Filter by Folders
+  if (activeFilters.folders.length > 0) {
+    filteredItems = filteredItems.filter(item => activeFilters.folders.includes(item.folderId));
+  }
+
+  // 3. Filter by Tags
+  if (activeFilters.tags.length > 0) {
+    filteredItems = filteredItems.filter(item => 
+      item.tags && activeFilters.tags.every(tId => item.tags.includes(tId))
+    );
+  }
+
+  // 4. Filter by Subtags
+  if (activeFilters.subtags.length > 0) {
+    filteredItems = filteredItems.filter(item => 
+      item.subtags && activeFilters.subtags.every(sub => item.subtags.includes(sub))
+    );
+  }
+
+  if (filteredItems.length === 0) {
+    el.todayTasksList.innerHTML = '<div style="color: var(--text-dark); font-style: italic; font-size: 0.9rem;">Нет записей, соответствующих выбранным фильтрам</div>';
+    return;
+  }
+
+  // Sort items based on activeSortOption & activeSortDirection
+  if (activeSortOption === 'folder') {
+    filteredItems.sort((a, b) => {
+      const folderA = dbData.folders.find(f => f.id === a.folderId)?.name || 'Входящие';
+      const folderB = dbData.folders.find(f => f.id === b.folderId)?.name || 'Входящие';
+      let comp = folderA.localeCompare(folderB, 'ru');
+      if (activeSortDirection === 'desc') comp = -comp;
+      if (comp !== 0) return comp;
+      
+      const scoreA = a.type === 'task' ? (a.completed ? 1 : 0) : 2;
+      const scoreB = b.type === 'task' ? (b.completed ? 1 : 0) : 2;
+      if (scoreA !== scoreB) return scoreA - scoreB;
+      
+      let dateComp = (a.dateTime || a.createdAt || '').localeCompare(b.dateTime || b.createdAt || '');
+      if (activeSortDirection === 'desc') dateComp = -dateComp;
+      return dateComp;
+    });
+  } else if (activeSortOption === 'tags') {
+    filteredItems.sort((a, b) => {
+      const tagA = (a.tags && a.tags.length > 0) ? (dbData.tags.find(t => t.id === a.tags[0])?.name || '') : 'zzz';
+      const tagB = (b.tags && b.tags.length > 0) ? (dbData.tags.find(t => t.id === b.tags[0])?.name || '') : 'zzz';
+      let comp = tagA.localeCompare(tagB, 'ru');
+      if (activeSortDirection === 'desc') comp = -comp;
+      if (comp !== 0) return comp;
+      
+      const scoreA = a.type === 'task' ? (a.completed ? 1 : 0) : 2;
+      const scoreB = b.type === 'task' ? (b.completed ? 1 : 0) : 2;
+      if (scoreA !== scoreB) return scoreA - scoreB;
+      
+      let dateComp = (a.dateTime || a.createdAt || '').localeCompare(b.dateTime || b.createdAt || '');
+      if (activeSortDirection === 'desc') dateComp = -dateComp;
+      return dateComp;
+    });
+  } else {
+    // Default 'creation'
+    filteredItems.sort((a, b) => {
+      const scoreA = a.type === 'task' ? (a.completed ? 1 : 0) : 2;
+      const scoreB = b.type === 'task' ? (b.completed ? 1 : 0) : 2;
+      
+      if (scoreA !== scoreB) {
+        return scoreA - scoreB;
+      }
+      
+      if (a.type === 'task') {
+        const timeA = a.dateTime ? new Date(a.dateTime).getTime() : 0;
+        const timeB = b.dateTime ? new Date(b.dateTime).getTime() : 0;
+        return activeSortDirection === 'desc' ? timeB - timeA : timeA - timeB;
+      } else {
+        const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        return activeSortDirection === 'desc' ? timeB - timeA : timeA - timeB;
+      }
+    });
+  }
   
-  todayTasks.forEach(task => {
-    const card = createItemCard(task);
+  filteredItems.forEach(item => {
+    const card = createItemCard(item, true); // showFolderBadge = true
     el.todayTasksList.appendChild(card);
   });
 }
@@ -1793,35 +1841,153 @@ function renderFolderView(folderId) {
   el.statTotal.textContent = total;
   el.statToday.textContent = today;
   el.statTomorrow.textContent = tomorrow;
+
+  // Render Folder active chips
+  const folderActiveFiltersRow = document.getElementById('folder-active-filters-row');
+  if (folderActiveFiltersRow) {
+    folderActiveFiltersRow.innerHTML = '';
+    const hasActiveFilters = folderActiveFilters.tags.length > 0 || folderActiveFilters.subtags.length > 0;
+    folderActiveFiltersRow.style.display = hasActiveFilters ? 'flex' : 'none';
+
+    // 1. Tags Active Chips
+    folderActiveFilters.tags.forEach(tId => {
+      const tag = dbData.tags.find(t => t.id === tId);
+      if (!tag) return;
+      const chip = document.createElement('div');
+      chip.className = 'filter-chip active';
+      chip.innerHTML = `🏷️ ${tag.name} &times;`;
+      
+      const tagColor = tag.color || '#8b5cf6';
+      chip.style.setProperty('--active-bg', '#ffffff');
+      chip.style.setProperty('--active-border', tagColor);
+      chip.style.setProperty('--active-text', '#0a0b10');
+      chip.style.setProperty('--active-shadow', `${tagColor}40`);
+      chip.style.border = `2px solid ${tagColor}`;
+      
+      chip.addEventListener('click', () => {
+        folderActiveFilters.tags = folderActiveFilters.tags.filter(id => id !== tId);
+        renderFolderView(folderId);
+      });
+      folderActiveFiltersRow.appendChild(chip);
+    });
+
+    // 2. Subtags Active Chips
+    folderActiveFilters.subtags.forEach(sub => {
+      const chip = document.createElement('div');
+      chip.className = 'filter-chip active';
+      chip.innerHTML = `# ${sub} &times;`;
+      
+      const parentTag = dbData.tags.find(t => t.subtags && t.subtags.includes(sub));
+      const tagColor = parentTag ? parentTag.color : '#6b7280';
+      chip.style.setProperty('--active-bg', 'rgba(255, 255, 255, 0.08)');
+      chip.style.setProperty('--active-border', tagColor);
+      chip.style.setProperty('--active-text', tagColor);
+      chip.style.setProperty('--active-shadow', `${tagColor}30`);
+      chip.style.border = `1.5px solid ${tagColor}`;
+      
+      chip.addEventListener('click', () => {
+        folderActiveFilters.subtags = folderActiveFilters.subtags.filter(s => s !== sub);
+        renderFolderView(folderId);
+      });
+      folderActiveFiltersRow.appendChild(chip);
+    });
+  }
   
   // Render Item Cards
   el.folderItemsList.innerHTML = '';
-  if (folderItems.length === 0) {
-    const emptyMsg = window.innerWidth <= 768 
-      ? 'Эта папка пока пуста. Нажмите + в углу, чтобы добавить.'
-      : 'Эта папка пока пуста. Введите задачу на главном экране.';
-    el.folderItemsList.innerHTML = `<div style="color: var(--text-dark); text-align: center; padding: 40px 0; font-style: italic;">${emptyMsg}</div>`;
+  
+  let filteredItems = folderItems;
+
+  // 1. Search Query
+  const searchInput = document.getElementById('folder-search-input');
+  const q = searchInput ? searchInput.value.toLowerCase().trim() : '';
+  if (q) {
+    filteredItems = filteredItems.filter(item => 
+      (item.title && item.title.toLowerCase().includes(q)) || 
+      (item.description && item.description.toLowerCase().includes(q))
+    );
+  }
+
+  // 2. Tags filter
+  if (folderActiveFilters.tags.length > 0) {
+    filteredItems = filteredItems.filter(item => 
+      item.tags && folderActiveFilters.tags.every(tId => item.tags.includes(tId))
+    );
+  }
+
+  // 3. Subtags filter
+  if (folderActiveFilters.subtags.length > 0) {
+    filteredItems = filteredItems.filter(item => 
+      item.subtags && folderActiveFilters.subtags.every(sub => item.subtags.includes(sub))
+    );
+  }
+
+  if (filteredItems.length === 0) {
+    if (folderItems.length === 0) {
+      const emptyMsg = window.innerWidth <= 768 
+        ? 'Эта папка пока пуста. Нажмите + в углу, чтобы добавить.'
+        : 'Эта папка пока пуста. Введите задачу на главном экране.';
+      el.folderItemsList.innerHTML = `<div style="color: var(--text-dark); text-align: center; padding: 40px 0; font-style: italic;">${emptyMsg}</div>`;
+    } else {
+      el.folderItemsList.innerHTML = `<div style="color: var(--text-dark); text-align: center; padding: 40px 0; font-style: italic;">Нет записей, соответствующих выбранным фильтрам</div>`;
+    }
     return;
   }
   
-  // Sort items: incomplete tasks first, then tasks ordered by date, then records
-  const sortedItems = [...folderItems].sort((a, b) => {
-    if (a.completed !== b.completed) return a.completed ? 1 : -1;
-    if (a.type !== b.type) return a.type === 'task' ? -1 : 1;
-    
-    // Sort tasks by date
-    if (a.type === 'task') {
-      if (!a.dateTime) return 1;
-      if (!b.dateTime) return -1;
-      return new Date(a.dateTime) - new Date(b.dateTime);
-    }
-    // Sort records by creation date descending
-    return new Date(b.createdAt) - new Date(a.createdAt);
-  });
+  // Sort items based on folderActiveSortOption & folderActiveSortDirection
+  if (folderActiveSortOption === 'tags') {
+    filteredItems.sort((a, b) => {
+      const tagA = (a.tags && a.tags.length > 0) ? (dbData.tags.find(t => t.id === a.tags[0])?.name || '') : 'zzz';
+      const tagB = (b.tags && b.tags.length > 0) ? (dbData.tags.find(t => t.id === b.tags[0])?.name || '') : 'zzz';
+      let comp = tagA.localeCompare(tagB, 'ru');
+      if (folderActiveSortDirection === 'desc') comp = -comp;
+      if (comp !== 0) return comp;
+      
+      const scoreA = a.type === 'task' ? (a.completed ? 1 : 0) : 2;
+      const scoreB = b.type === 'task' ? (b.completed ? 1 : 0) : 2;
+      if (scoreA !== scoreB) return scoreA - scoreB;
+      
+      let dateComp = (a.dateTime || a.createdAt || '').localeCompare(b.dateTime || b.createdAt || '');
+      if (folderActiveSortDirection === 'desc') dateComp = -dateComp;
+      return dateComp;
+    });
+  } else {
+    // Default 'creation'
+    filteredItems.sort((a, b) => {
+      const scoreA = a.type === 'task' ? (a.completed ? 1 : 0) : 2;
+      const scoreB = b.type === 'task' ? (b.completed ? 1 : 0) : 2;
+      
+      if (scoreA !== scoreB) {
+        return scoreA - scoreB;
+      }
+      
+      if (a.type === 'task') {
+        const timeA = a.dateTime ? new Date(a.dateTime).getTime() : 0;
+        const timeB = b.dateTime ? new Date(b.dateTime).getTime() : 0;
+        return folderActiveSortDirection === 'desc' ? timeB - timeA : timeA - timeB;
+      } else {
+        const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        return folderActiveSortDirection === 'desc' ? timeB - timeA : timeA - timeB;
+      }
+    });
+  }
   
-  sortedItems.forEach(item => {
-    const card = createItemCard(item);
-    el.folderItemsList.appendChild(card);
+  // Group items by date logically
+  const groups = groupFolderItems(filteredItems);
+  
+  groups.forEach(group => {
+    // Create header element for this date group
+    const header = document.createElement('div');
+    header.className = 'folder-group-header';
+    header.textContent = group.title;
+    el.folderItemsList.appendChild(header);
+    
+    // Append item cards under the group
+    group.items.forEach(item => {
+      const card = createItemCard(item, false); // No folder badge needed in single-folder view
+      el.folderItemsList.appendChild(card);
+    });
   });
 }
 
@@ -1845,7 +2011,7 @@ function openDetailModal(itemToEdit = null) {
     const titleVal = el.editorTitle.value.trim();
     const descVal = el.editorDescription.value.trim();
     
-    if (!isWebApp && window.innerWidth > 768 && !titleVal) return;
+    if (!titleVal) return;
     
     let defaultFolderId = dbData.folders[0]?.id || '';
     if (activeView === 'folder' && activeFolderId) {
@@ -1992,6 +2158,9 @@ function renderModalTags() {
     });
   });
   
+  // Sort subtags alphabetically
+  subtagsToRender.sort((a, b) => a.sub.localeCompare(b.sub, 'ru'));
+  
   if (subtagsToRender.length > 0) {
     const subtagsSection = document.createElement('div');
     subtagsSection.className = 'modal-chips-section';
@@ -2036,7 +2205,7 @@ function renderModalTags() {
   }
 }
 
-function handleModalSave() {
+async function handleModalSave() {
   const titleText = el.modalTitleInput.value.trim();
   if (!titleText) {
     showToast('Название не может быть пустым!', true);
@@ -2063,6 +2232,21 @@ function handleModalSave() {
     }
   } else {
     // Mode: CREATE new
+    // Check for duplicate title
+    const duplicate = checkForDuplicate(tempItem.title);
+    let action = 'create';
+    if (duplicate) {
+      action = await showDuplicateChoiceModal(duplicate);
+    }
+    
+    if (action === 'cancel') {
+      return; // Do not close modal, keep everything as is
+    }
+    
+    if (action === 'move') {
+      dbData.items = dbData.items.filter(i => i.id !== duplicate.id);
+    }
+
     tempItem.id = 'item_' + Date.now();
     dbData.items.push(tempItem);
     
@@ -2193,11 +2377,28 @@ function handleQuickFolderKeydown(e) {
   }
 }
 
-function saveQuickItem(folderId) {
+async function saveQuickItem(folderId) {
   const titleVal = el.editorTitle.value.trim();
   const descVal = el.editorDescription.value.trim();
   
   if (!titleVal) return;
+  
+  // Check for duplicate title
+  const duplicate = checkForDuplicate(titleVal);
+  let action = 'create';
+  if (duplicate) {
+    action = await showDuplicateChoiceModal(duplicate);
+  }
+  
+  if (action === 'cancel') {
+    closeQuickFolderModal();
+    el.editorTitle.focus();
+    return;
+  }
+  
+  if (action === 'move') {
+    dbData.items = dbData.items.filter(i => i.id !== duplicate.id);
+  }
   
   const newItem = {
     id: 'item_' + Date.now(),
@@ -2395,7 +2596,7 @@ async function startHandshakePolling(token, expectedCode, botUsername) {
               await saveData();
               
               // Send welcome confirmation back
-              await sendTelegramMessage(token, chatId, `👋 Привет, <b>${escapeHtml(rawUser)}</b>! Устройство успешно подключено к Task & CRM Planner. Отправьте /menu для просмотра меню управления.`);
+              await sendTelegramMessage(token, chatId, `👋 <b>ПОДКЛЮЧЕНИЕ УСПЕШНО!</b>\n────────────────────\nПривет, <b>${escapeHtml(rawUser)}</b>!\nУстройство успешно подключено к <b>Task & CRM Planner</b>.\n\n💡 <i>Отправьте /menu для просмотра меню управления.</i>`);
               
               // Start normal polling and scheduler
               startMessagePolling();
@@ -2478,7 +2679,7 @@ async function handleClientTelegramUpdate(update) {
       await answerTelegramCallback(token, callbackQuery.id);
 
       if (!allowBotDbAccess) {
-        await sendTelegramMessage(token, chatId, `⚠️ Доступ к вашей базе данных Planner отключен в настройках приложения на ПК. Разрешите доступ в разделе 'Профиль Telegram'.`);
+        await sendTelegramMessage(token, chatId, `⚠️ <b>ДОСТУП ОТКЛЮЧЕН</b>\n────────────────────\nДоступ к вашей базе данных Planner отключен в настройках приложения на ПК.\nРазрешите доступ в разделе <b>'Профиль Telegram'</b>.`);
         return;
       }
 
@@ -2498,21 +2699,21 @@ async function handleClientTelegramUpdate(update) {
       
       // Allow /ping and /test even if database access is disabled
       if (text === '/ping') {
-        await sendTelegramMessage(token, chatId, `Pong! Связь с Planner активна ⚡`);
+        await sendTelegramMessage(token, chatId, `<b>Pong!</b> Связь с Planner активна ⚡`);
         return;
       }
       if (text === '/test') {
-        await sendTelegramMessage(token, chatId, `🔔 <b>Диагностика связи:</b>\n• Статус: Активен ✅\n• Время на сервере: <code>${new Date().toLocaleTimeString()}</code>\n• Версия Planner: <code>1.0.0</code>\nТест пройден успешно!`);
+        await sendTelegramMessage(token, chatId, `🔔 <b>ДИАГНОСТИКА СВЯЗИ</b>\n────────────────────\n• Статус: <b>Активен ✅</b>\n• Время на сервере: <code>${new Date().toLocaleTimeString()}</code>\n• Версия Planner: <code>1.0.0</code>\n\n<b>Тест пройден успешно!</b>`);
         return;
       }
       if (text === '/myid' || text === '/info' || text === '/start') {
-        await sendTelegramMessage(token, chatId, `👤 <b>Ваш профиль в Planner:</b>\n• ID чата: <code>${chatId}</code>\n• Имя: <code>${message.from.first_name || ''}</code>\n• Username: <code>${message.from.username ? ('@' + message.from.username) : 'отсутствует'}</code>\n\nИспользуйте этот ID чата и API токен бота для входа в Planner на мобильном телефоне.`);
+        await sendTelegramMessage(token, chatId, `👤 <b>ПРОФИЛЬ PLANNER</b>\n────────────────────\n• ID чата: <code>${chatId}</code>\n• Имя: <b>${message.from.first_name || ''}</b>\n• Username: <b>${message.from.username ? ('@' + message.from.username) : 'отсутствует'}</b>\n\nℹ️ <i>Используйте этот ID чата и API токен бота для входа в Planner на мобильном телефоне.</i>`);
         return;
       }
 
       // Check database access permission for all other operations
       if (!allowBotDbAccess) {
-        await sendTelegramMessage(token, chatId, `⚠️ Доступ к вашей базе данных Planner отключен в настройках приложения на ПК. Разрешите доступ в разделе 'Профиль Telegram'.`);
+        await sendTelegramMessage(token, chatId, `⚠️ <b>ДОСТУП ОТКЛЮЧЕН</b>\n────────────────────\nДоступ к вашей базе данных Planner отключен в настройках приложения на ПК.\nРазрешите доступ в разделе <b>'Профиль Telegram'</b>.`);
         return;
       }
 
@@ -2544,7 +2745,7 @@ async function handleClientTelegramUpdate(update) {
             await saveData();
 
             const folderName = folder ? folder.name : 'Входящие';
-            await sendTelegramMessage(token, chatId, `✅ Задача <b>"${escapeHtml(title)}"</b> добавлена в папку <b>"${escapeHtml(folderName)}"</b>!`, {
+            await sendTelegramMessage(token, chatId, `✅ <b>ЗАДАЧА ДОБАВЛЕНА</b>\n────────────────────\n• <b>Название:</b> "${escapeHtml(title)}"\n• <b>Папка:</b> "${escapeHtml(folderName)}"`, {
               inline_keyboard: [
                 [
                   { text: `📂 Перейти в ${folderName}`, callback_data: `view_folder:${folderId}` },
@@ -2565,12 +2766,12 @@ async function handleClientTelegramUpdate(update) {
 
       if (text === '/status') {
         const activeTasks = dbData.items.filter(i => i.type === 'task' && !i.completed).length;
-        await sendTelegramMessage(token, chatId, `Planner статус 📊:\nАктивных задач: ${activeTasks}`);
+        await sendTelegramMessage(token, chatId, `📊 <b>СТАТУС PLANNER</b>\n────────────────────\nАктивных задач: <b>${activeTasks}</b>`);
         return;
       }
 
       if (text.startsWith('/')) {
-        await sendTelegramMessage(token, chatId, `Неизвестная команда. Доступные команды:\n/menu - главное меню\n/status - статус задач\n/ping - проверить связь\n/test - диагностика`);
+        await sendTelegramMessage(token, chatId, `⚠️ <b>НЕИЗВЕСТНАЯ КОМАНДА</b>\n────────────────────\nДоступные команды:\n• <code>/menu</code> — главное меню\n• <code>/status</code> — статус задач\n• <code>/ping</code> — проверить связь\n• <code>/test</code> — диагностика`);
         return;
       }
 
@@ -2599,7 +2800,7 @@ async function handleClientTelegramUpdate(update) {
         }
         inline_keyboard.push([{ text: '❌ Отмена', callback_data: 'pend_cancel' }]);
 
-        const textMsg = `📥 <b>Новая задача:</b> ${escapeHtml(title)}\n${description ? `<i>Описание: ${escapeHtml(description)}</i>\n` : ''}\nШаг 1: Выберите папку для сохранения:`;
+        const textMsg = `📥 <b>НОВАЯ ЗАДАЧА</b>\n────────────────────\n<b>Название:</b> ${escapeHtml(title)}\n${description ? `<b>Описание:</b>\n<blockquote expandable>${escapeHtml(description)}</blockquote>\n` : ''}Шаг 1: Выберите папку для сохранения:`;
         await sendTelegramMessage(token, chatId, textMsg, { inline_keyboard });
       }
     }
@@ -2653,7 +2854,7 @@ async function handlePendingFolderSelect(chatId, messageId, folderId) {
   const folderName = folder ? folder.name : 'Входящие';
   const folderIcon = folder ? (folder.icon || '📁') : '📥';
   
-  const textMsg = `📥 <b>Новая задача:</b> ${escapeHtml(pendingTask.title)}\n${pendingTask.description ? `<i>Описание: ${escapeHtml(pendingTask.description)}</i>\n` : ''}\n📁 <b>Папка:</b> ${folderIcon} ${escapeHtml(folderName)}\n\nШаг 2: Выберите срок выполнения задачи:`;
+  const textMsg = `📥 <b>НОВАЯ ЗАДАЧА</b>\n────────────────────\n<b>Название:</b> ${escapeHtml(pendingTask.title)}\n${pendingTask.description ? `<b>Описание:</b>\n<blockquote expandable>${escapeHtml(pendingTask.description)}</blockquote>\n` : ''}📁 <b>Папка:</b> ${folderIcon} ${escapeHtml(folderName)}\n\nШаг 2: Выберите срок выполнения задачи:`;
   
   const inline_keyboard = [
     [
@@ -2725,7 +2926,7 @@ async function handlePendingTimeSelect(chatId, messageId, timeOption) {
   await saveData();
   pendingTasks.delete(chatId);
   
-  const textMsg = `✅ <b>Задача успешно добавлена!</b>\n\n<b>Название:</b> ${escapeHtml(pendingTask.title)}\n${pendingTask.description ? `<b>Описание:</b> <i>${escapeHtml(pendingTask.description)}</i>\n` : ''}<b>Папка:</b> ${folderIcon} ${escapeHtml(folderName)}\n<b>Срок:</b> <code>${timeLabel}</code>`;
+  const textMsg = `✅ <b>ЗАДАЧА УСПЕШНО ДОБАВЛЕНА!</b>\n────────────────────\n• <b>Название:</b> ${escapeHtml(pendingTask.title)}\n• <b>Папка:</b> ${folderIcon} ${escapeHtml(folderName)}\n• <b>Срок:</b> <code>${timeLabel}</code>\n\n${pendingTask.description ? `<b>Описание:</b>\n<blockquote expandable>${escapeHtml(pendingTask.description)}</blockquote>` : ''}`;
   
   const inline_keyboard = [
     [
@@ -2755,7 +2956,7 @@ async function handlePendingCancel(chatId, messageId) {
 async function sendTelegramMainMenu(token, chatId, messageId = null) {
   const activeTasks = dbData.items.filter(i => i.type === 'task' && !i.completed).length;
   const foldersCount = dbData.folders.length;
-  const text = `⚡ <b>Главное меню Planner</b>\n\nУ вас <b>${activeTasks}</b> активных задач в <b>${foldersCount}</b> папках.\n\nИспользуйте кнопки ниже для навигации:`;
+  const text = `⚡ <b>ГЛАВНОЕ МЕНЮ PLANNER</b>\n────────────────────\nУ вас <b>${activeTasks}</b> активных задач в <b>${foldersCount}</b> папках.\n\nИспользуйте кнопки ниже для навигации:`;
   const keyboard = {
     inline_keyboard: [
       [
@@ -2780,7 +2981,7 @@ async function handleViewAllTasks(chatId, messageId) {
   const activeTasks = dbData.items.filter(i => i.type === 'task' && !i.completed);
   const completedTasks = dbData.items.filter(i => i.type === 'task' && i.completed);
   
-  let text = `📋 <b>Все задачи Planner</b>\n\n`;
+  let text = `📋 <b>ВСЕ ЗАДАЧИ PLANNER</b>\n────────────────────\n`;
   if (activeTasks.length === 0 && completedTasks.length === 0) {
     text += `У вас нет задач. Создайте их в приложении на ПК или через меню папок.`;
   } else {
@@ -2790,6 +2991,9 @@ async function handleViewAllTasks(chatId, messageId) {
     } else {
       activeTasks.slice(0, 15).forEach((task, idx) => {
         text += `${idx + 1}. ⬜ <b>${escapeHtml(task.title)}</b>\n`;
+        if (task.description) {
+          text += `<blockquote expandable>${escapeHtml(task.description)}</blockquote>`;
+        }
       });
       if (activeTasks.length > 15) {
         text += `<i>... и еще ${activeTasks.length - 15} задач</i>\n`;
@@ -2826,7 +3030,7 @@ async function handleViewFolders(chatId, messageId) {
   const token = dbData.settings.telegram.token;
   const folders = dbData.folders;
   
-  let text = `📂 <b>Папки задач в Planner</b>\n\nВыберите папку для просмотра задач или добавления новых:`;
+  let text = `📂 <b>ПАПКИ ЗАДАЧ</b>\n────────────────────\nВыберите папку для просмотра задач или добавления новых:`;
   const inline_keyboard = [];
 
   if (folders.length === 0) {
@@ -2864,7 +3068,7 @@ async function handleViewFolder(chatId, messageId, folderId) {
   const activeTasks = folderItems.filter(i => !i.completed);
   const completedTasks = folderItems.filter(i => i.completed);
 
-  let text = `${folderIcon} <b>Папка: ${escapeHtml(folderName)}</b>\n\n`;
+  let text = `${folderIcon} <b>ПАПКА: ${escapeHtml(folderName).toUpperCase()}</b>\n────────────────────\n`;
   if (folderItems.length === 0) {
     text += `В этой папке пока нет задач.`;
   } else {
@@ -2874,6 +3078,9 @@ async function handleViewFolder(chatId, messageId, folderId) {
     } else {
       activeTasks.slice(0, 15).forEach((task, idx) => {
         text += `${idx + 1}. ⬜ <b>${escapeHtml(task.title)}</b>\n`;
+        if (task.description) {
+          text += `<blockquote expandable>${escapeHtml(task.description)}</blockquote>`;
+        }
       });
       if (activeTasks.length > 15) {
         text += `<i>... и еще ${activeTasks.length - 15} задач</i>\n`;
@@ -2928,17 +3135,17 @@ async function handleTaskDetail(chatId, messageId, itemId) {
   const folderIcon = folder ? (folder.icon || '📁') : '📥';
   const statusText = task.completed ? '✅ Выполнено' : '⬜ Активно';
 
-  let text = `📝 <b>Детали задачи</b>\n\n`;
-  text += `<b>Название:</b> ${escapeHtml(task.title)}\n`;
+  let text = `📝 <b>ДЕТАЛИ ЗАДАЧИ</b>\n────────────────────\n`;
+  text += `• <b>Название:</b> ${escapeHtml(task.title)}\n`;
   if (task.description) {
-    text += `<b>Описание:</b> <i>${escapeHtml(task.description)}</i>\n`;
+    text += `\n<b>Описание:</b>\n<blockquote expandable>${escapeHtml(task.description)}</blockquote>\n`;
   }
-  text += `<b>Папка:</b> ${folderIcon} ${escapeHtml(folderName)}\n`;
-  text += `<b>Статус:</b> ${statusText}\n`;
+  text += `• <b>Папка:</b> ${folderIcon} ${escapeHtml(folderName)}\n`;
+  text += `• <b>Статус:</b> ${statusText}\n`;
   
   if (task.dateTime) {
     const date = new Date(task.dateTime);
-    text += `<b>Запланировано на:</b> <code>${date.toLocaleDateString()} ${date.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</code>\n`;
+    text += `• <b>Запланировано на:</b> <code>${date.toLocaleDateString()} ${date.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</code>\n`;
   }
   
   text += `<b>Создано:</b> <code>${new Date(task.createdAt).toLocaleDateString()}</code>\n`;
@@ -2977,7 +3184,7 @@ async function handleDeleteTask(chatId, messageId, itemId) {
   }
   
   const token = dbData.settings.telegram.token;
-  await editTelegramMessage(token, chatId, messageId, `🗑️ Задача успешно удалена.`, {
+  await editTelegramMessage(token, chatId, messageId, `🗑️ <b>ЗАДАЧА УДАЛЕНА</b>\n────────────────────\nЗадача успешно удалена из вашей базы данных Planner.`, {
     inline_keyboard: [
       [
         { text: `📂 Вернуться в папку`, callback_data: `view_folder:${folderId}` },
@@ -2992,12 +3199,26 @@ async function handleAddTaskPrompt(chatId, folderId) {
   const folder = dbData.folders.find(f => f.id === folderId);
   const folderName = folder ? folder.name : 'Входящие';
 
-  const text = `✍️ Введите название задачи для папки "${folderName}" [ID: ${folderId}]:\n\n<i>Отправьте ответным сообщением текст задачи. Первая строка будет названием, а последующие — описанием.</i>`;
+  const text = `✍️ <b>СОЗДАНИЕ ЗАДАЧИ</b>\n────────────────────\nВведите название задачи для папки <b>"${folderName}"</b> [ID: ${folderId}]:\n\n<i>Отправьте ответным сообщением текст задачи. Первая строка будет названием, а последующие — описанием.</i>`;
   
   await sendTelegramMessage(token, chatId, text, {
     force_reply: true,
     input_field_placeholder: 'Название задачи...'
   });
+}
+
+// Clean HTML tag fallback for Telegram if the bot/client doesn't support headers or expandable blockquotes
+function cleanHtmlForTelegram(html) {
+  if (!html) return '';
+  let clean = html;
+  
+  // Replace headings with bold text + newlines
+  clean = clean.replace(/<h[1-6][^>]*>(.*?)<\/h[1-6]>/gi, '<b>$1</b>\n');
+  
+  // Replace expandable blockquotes with standard blockquotes
+  clean = clean.replace(/<blockquote\s+expandable[^>]*>/gi, '<blockquote>');
+  
+  return clean;
 }
 
 // Send telegram message via client-side fetch
@@ -3018,6 +3239,37 @@ async function sendTelegramMessage(token, chatId, htmlText, replyMarkup = null) 
       },
       body: JSON.stringify(payload)
     });
+    
+    if (!res.ok) {
+      const errData = await res.json();
+      console.warn('Telegram send failed:', errData);
+      
+      // If it failed due to HTML tags parsing, retry with cleaned markup
+      if (errData.description && (
+        errData.description.includes("can't parse") || 
+        errData.description.includes("Unsupported start tag") || 
+        errData.description.includes("unsupported")
+      )) {
+        console.log('Retrying sending with cleaned HTML...');
+        const cleanText = cleanHtmlForTelegram(htmlText);
+        const fallbackPayload = {
+          chat_id: chatId,
+          text: cleanText,
+          parse_mode: 'HTML'
+        };
+        if (replyMarkup) {
+          fallbackPayload.reply_markup = replyMarkup;
+        }
+        const fallbackRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(fallbackPayload)
+        });
+        return fallbackRes.ok;
+      }
+    }
     return res.ok;
   } catch (e) {
     console.error('Error sending Telegram message:', e);
@@ -3044,6 +3296,38 @@ async function editTelegramMessage(token, chatId, messageId, htmlText, replyMark
       },
       body: JSON.stringify(payload)
     });
+    
+    if (!res.ok) {
+      const errData = await res.json();
+      console.warn('Telegram edit failed:', errData);
+      
+      // If it failed due to HTML tags parsing, retry with cleaned markup
+      if (errData.description && (
+        errData.description.includes("can't parse") || 
+        errData.description.includes("Unsupported start tag") || 
+        errData.description.includes("unsupported")
+      )) {
+        console.log('Retrying edit with cleaned HTML...');
+        const cleanText = cleanHtmlForTelegram(htmlText);
+        const fallbackPayload = {
+          chat_id: chatId,
+          message_id: messageId,
+          text: cleanText,
+          parse_mode: 'HTML'
+        };
+        if (replyMarkup) {
+          fallbackPayload.reply_markup = replyMarkup;
+        }
+        const fallbackRes = await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(fallbackPayload)
+        });
+        return fallbackRes.ok;
+      }
+    }
     return res.ok;
   } catch (e) {
     console.error('Error editing Telegram message:', e);
@@ -3101,7 +3385,9 @@ async function checkSchedulerReminders() {
   if (currentLocalTime === tg.tgMorningTime && tg.lastMorningNotifDate !== todayStr) {
     const todayTasks = dbData.items.filter(item => item.type === 'task' && !item.completed && isToday(item.dateTime));
     
-    let message = `📅 <b>Ваш Planner на сегодня (${now.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}):</b>\n\n`;
+    let message = `📅 <b>ВАШ PLANNER НА СЕГОДНЯ</b>\n`;
+    message += `<i>${now.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</i>\n`;
+    message += `────────────────────\n\n`;
     
     if (todayTasks.length === 0) {
       message += `📋 На сегодня не запланировано активных задач. Отличный день, чтобы начать что-то новое!`;
@@ -3122,7 +3408,10 @@ async function checkSchedulerReminders() {
         message += `<b>${folderIcon}${escapeHtml(folderName)}:</b>\n`;
         tasks.forEach(task => {
           const timePart = new Date(task.dateTime).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-          message += `• [${timePart}] ID: <code>${task.id}</code> - ${escapeHtml(task.title)}\n`;
+          message += `• [${timePart}] <b>${escapeHtml(task.title)}</b> <code>(${task.id})</code>\n`;
+          if (task.description) {
+            message += `<blockquote expandable>${escapeHtml(task.description)}</blockquote>`;
+          }
         });
         message += `\n`;
       }
@@ -3155,15 +3444,19 @@ async function checkSchedulerReminders() {
       }
     });
     
-    let message = `📊 <b>Итоги дня (${now.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}):</b>\n\n`;
+    let message = `📊 <b>ИТОГИ ДНЯ</b>\n`;
+    message += `<i>${now.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</i>\n`;
+    message += `────────────────────\n`;
     message += `• Выполнено задач: <b>${completedTasksCount}</b>\n`;
-    message += `• Добавлено CRM записей: <b>${recordsCount}</b>\n`;
+    message += `• CRM записей: <b>${recordsCount}</b>\n`;
     
     if (Object.keys(outcomesCounts).length > 0) {
       message += `\n<b>Исходы CRM:</b>\n`;
+      message += `<blockquote>`;
       for (const [name, count] of Object.entries(outcomesCounts)) {
         message += `• ${name}: <b>${count}</b>\n`;
       }
+      message += `</blockquote>`;
     }
     
     const sent = await sendTelegramMessage(tg.token, tg.chatId, message);
@@ -3186,7 +3479,7 @@ async function checkSchedulerReminders() {
     
     // 30 Minutes Reminder
     if (diff <= 30 && diff > 28 && !tg.sentTgReminders.includes(reminderId30)) {
-      const message = `⏰ <b>Напоминание (30 мин):</b>\nЗадача: <code>${task.id}</code> - <b>${escapeHtml(task.title)}</b>\n${task.description ? `<i>Описание: ${escapeHtml(task.description)}</i>` : ''}`;
+      const message = `⏰ <b>НАПОМИНАНИЕ (30 мин)</b>\n────────────────────\n• <b>Задача:</b> <b>${escapeHtml(task.title)}</b> <code>(${task.id})</code>\n${task.description ? `\n<b>Описание:</b>\n<blockquote expandable>${escapeHtml(task.description)}</blockquote>` : ''}`;
       const sent = await sendTelegramMessage(tg.token, tg.chatId, message);
       if (sent) {
         tg.sentTgReminders.push(reminderId30);
@@ -3196,7 +3489,7 @@ async function checkSchedulerReminders() {
     
     // 5 Minutes Reminder
     if (diff <= 5 && diff > 3 && !tg.sentTgReminders.includes(reminderId5)) {
-      const message = `⏰ <b>Напоминание (5 мин):</b>\nЗадача: <code>${task.id}</code> - <b>${escapeHtml(task.title)}</b>\n${task.description ? `<i>Описание: ${escapeHtml(task.description)}</i>` : ''}`;
+      const message = `⏰ <b>НАПОМИНАНИЕ (5 мин)</b>\n────────────────────\n• <b>Задача:</b> <b>${escapeHtml(task.title)}</b> <code>(${task.id})</code>\n${task.description ? `\n<b>Описание:</b>\n<blockquote expandable>${escapeHtml(task.description)}</blockquote>` : ''}`;
       const sent = await sendTelegramMessage(tg.token, tg.chatId, message);
       if (sent) {
         tg.sentTgReminders.push(reminderId5);
@@ -3232,22 +3525,6 @@ function updateTelegramUI() {
     el.tgAuthCodeBox.style.display = 'none';
     navProfileLabel.textContent = 'Профиль Telegram';
   }
-
-  // Update QR code on desktop to allow auto-login when scanned from mobile phone
-  if (!isWebApp) {
-    const baseCloudUrl = 'https://planner-one-khaki.vercel.app';
-    let finalCloudUrl = baseCloudUrl;
-    if (tg.isLinked && tg.token && tg.chatId) {
-      finalCloudUrl = `${baseCloudUrl}/?token=${encodeURIComponent(tg.token)}&chatId=${encodeURIComponent(tg.chatId)}`;
-    }
-    el.webServerLink.href = finalCloudUrl;
-    el.webServerLink.textContent = baseCloudUrl;
-    el.webQrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(finalCloudUrl)}`;
-  }
-
-  // Refresh mobile screens
-  renderMobileProfile();
-  renderMobileHome();
 }
 
 async function handleTelegramConnect() {
@@ -3289,7 +3566,6 @@ async function handleTelegramConnect() {
 function renderSettingsView() {
   renderTagsSettings();
   renderOutcomesSettings();
-  renderMobileSettings();
 }
 
 // 1. Tags and Subtags Settings Editor
@@ -3345,7 +3621,9 @@ function renderTagsSettings() {
     const subList = document.createElement('div');
     subList.className = 'subtags-list';
     
-    tag.subtags.forEach(sub => {
+    // Sort subtags alphabetically for display
+    const sortedSubtags = [...tag.subtags].sort((a, b) => a.localeCompare(b, 'ru'));
+    sortedSubtags.forEach(sub => {
       const chip = document.createElement('div');
       chip.className = 'subtag-chip-edit';
       chip.textContent = sub;
@@ -3691,10 +3969,43 @@ function setupEventListeners() {
   
   // Navigation
   el.navEditor.addEventListener('click', () => switchView('editor'));
+  el.navBoard.addEventListener('click', () => switchView('board'));
   el.navProfile.addEventListener('click', () => switchView('profile'));
   el.navSettings.addEventListener('click', () => switchView('settings'));
   el.btnAddFolder.addEventListener('click', () => openFolderCreateModal());
   el.btnDeleteFolder.addEventListener('click', () => handleDeleteFolder(activeFolderId));
+
+  // View Detail Modal Actions
+  const viewModal = document.getElementById('modal-view-detail');
+  const viewCloseBtn = document.getElementById('view-modal-close');
+  const viewCloseBtn2 = document.getElementById('view-modal-close-btn');
+  const viewEditBtn = document.getElementById('view-modal-edit-btn');
+  const viewDeleteBtn = document.getElementById('view-modal-delete-btn');
+
+  if (viewCloseBtn) viewCloseBtn.addEventListener('click', () => viewModal.classList.remove('active'));
+  if (viewCloseBtn2) viewCloseBtn2.addEventListener('click', () => viewModal.classList.remove('active'));
+  if (viewEditBtn) {
+    viewEditBtn.addEventListener('click', () => {
+      viewModal.classList.remove('active');
+      if (currentViewItem) openDetailModal(currentViewItem);
+    });
+  }
+  if (viewDeleteBtn) {
+    viewDeleteBtn.addEventListener('click', async () => {
+      if (currentViewItem) {
+        const confirm = await showConfirm('Вы уверены, что хотите удалить эту задачу?', 'Удалить задачу');
+        if (confirm) {
+          viewModal.classList.remove('active');
+          await handleDeleteItem(currentViewItem.id);
+        }
+      }
+    });
+  }
+  
+  const btnBoardAddCol = document.getElementById('btn-board-add-column');
+  if (btnBoardAddCol) {
+    btnBoardAddCol.addEventListener('click', handleBoardAddColumn);
+  }
   
   // Editor Key Binding Routines
   el.editorTitle.addEventListener('keydown', (e) => {
@@ -3886,6 +4197,45 @@ function setupEventListeners() {
     dbData.settings.system.hideToTray = el.chkHideToTray.checked;
     saveData();
   });
+
+  // API Enabled setting
+  el.chkApiEnabled.addEventListener('change', () => {
+    dbData.settings.system.apiEnabled = el.chkApiEnabled.checked;
+    saveData();
+    setTimeout(updateApiStatusUI, 500);
+  });
+
+  // API Port setting
+  el.inputApiPort.addEventListener('change', () => {
+    let port = parseInt(el.inputApiPort.value, 10);
+    if (isNaN(port) || port < 1024 || port > 65535) {
+      port = 5050;
+      el.inputApiPort.value = port;
+    }
+    dbData.settings.system.apiPort = port;
+    saveData();
+    setTimeout(updateApiStatusUI, 500);
+  });
+
+  // Copy API Token
+  el.btnCopyApiToken.addEventListener('click', async () => {
+    const token = el.inputApiToken.value;
+    if (token) {
+      await window.api.system.writeToClipboard(token);
+      showToast('API токен скопирован в буфер обмена!');
+    }
+  });
+
+  // Download Extension files
+  el.btnDownloadExtension.addEventListener('click', async () => {
+    const res = await window.api.system.exportExtension();
+    if (res.success) {
+      showToast(`Расширение сохранено в: ${res.path}`);
+    } else if (res.error !== 'Cancelled') {
+      showToast(`Ошибка сохранения: ${res.error}`, true);
+    }
+  });
+
   
   // DB Export & Import actions
   el.btnExportDb.addEventListener('click', async () => {
@@ -3934,7 +4284,7 @@ function setupEventListeners() {
     const username = dbData.settings.telegram.username || 'пользователь';
     
     if (token && chatId) {
-      const sent = await sendTelegramMessage(token, chatId, `🔔 <b>Тест связи:</b>\nУстройство успешно отправляет и принимает сообщения!\nПривет, <b>${escapeHtml(username)}</b>.`);
+      const sent = await sendTelegramMessage(token, chatId, `🔔 <b>ДИАГНОСТИКА СВЯЗИ</b>\n────────────────────\n• Статус: <b>Активен ✅</b>\n• Время на сервере: <code>${new Date().toLocaleTimeString()}</code>\n• Версия Planner: <code>1.0.0</code>\n\n<b>Тест пройден успешно!</b>`);
       if (sent) {
         showToast('Тестовое сообщение успешно отправлено!');
       } else {
@@ -4044,107 +4394,9 @@ function setupEventListeners() {
     }
   });
 
-  // Dedicated iOS Mobile Event Listeners
-  // 1. iOS Tab Bar
-  document.querySelectorAll('.ios-tab-item').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const tabName = btn.dataset.tab;
-      switchView(tabName);
-    });
-  });
-
-  // 2. Mobile back button
-  const mobileNavLeftBtn = document.getElementById('mobile-nav-left-btn');
-  if (mobileNavLeftBtn) {
-    mobileNavLeftBtn.addEventListener('click', () => {
-      switchView('home');
-    });
-  }
-
-  // 3. Widget clicks
-  const widgetToday = document.getElementById('m-widget-today');
-  if (widgetToday) {
-    widgetToday.addEventListener('click', () => switchView('folder', 'today'));
-  }
-  const widgetAll = document.getElementById('m-widget-all');
-  if (widgetAll) {
-    widgetAll.addEventListener('click', () => switchView('folder', 'all'));
-  }
-  const widgetCompleted = document.getElementById('m-widget-completed');
-  if (widgetCompleted) {
-    widgetCompleted.addEventListener('click', () => switchView('folder', 'completed'));
-  }
-  const widgetTelegram = document.getElementById('m-widget-telegram');
-  if (widgetTelegram) {
-    widgetTelegram.addEventListener('click', () => switchView('profile'));
-  }
-
-  // 4. Mobile footer buttons
-  const mBtnNewTask = document.getElementById('m-btn-new-task');
-  if (mBtnNewTask) {
-    mBtnNewTask.addEventListener('click', () => openDetailModal(null));
-  }
-  const mBtnAddList = document.getElementById('m-btn-add-list');
-  if (mBtnAddList) {
-    mBtnAddList.addEventListener('click', () => openFolderCreateModal());
-  }
-
-  // 5. Mobile profile settings actions
-  const mBtnTgConnect = document.getElementById('m-btn-tg-connect');
-  if (mBtnTgConnect) {
-    mBtnTgConnect.addEventListener('click', handleMobileTelegramConnect);
-  }
-  const mBtnTgUnlink = document.getElementById('m-btn-tg-unlink');
-  if (mBtnTgUnlink) {
-    mBtnTgUnlink.addEventListener('click', async () => {
-      if (await showConfirm('Вы уверены, что хотите отключить Telegram-бота?', 'Отключение Telegram-бота')) {
-        stopTelegramBackgroundServices();
-        dbData.settings.telegram.isLinked = false;
-        dbData.settings.telegram.token = '';
-        dbData.settings.telegram.chatId = '';
-        dbData.settings.telegram.username = '';
-        dbData.settings.telegram.lastUpdateId = 0;
-        await saveData();
-        updateTelegramUI();
-      }
-    });
-  }
-
-  // Watch inputs
-  const mTgMorningTime = document.getElementById('m-tg-morning-time');
-  if (mTgMorningTime) {
-    mTgMorningTime.addEventListener('change', async () => {
-      dbData.settings.telegram.tgMorningTime = mTgMorningTime.value;
-      await saveData();
-    });
-  }
-  const mTgEveningTime = document.getElementById('m-tg-evening-time');
-  if (mTgEveningTime) {
-    mTgEveningTime.addEventListener('change', async () => {
-      dbData.settings.telegram.tgEveningTime = mTgEveningTime.value;
-      await saveData();
-    });
-  }
-  const mChkTgDbAccess = document.getElementById('m-chk-tg-db-access');
-  if (mChkTgDbAccess) {
-    mChkTgDbAccess.addEventListener('change', async () => {
-      dbData.settings.telegram.allowBotDbAccess = mChkTgDbAccess.checked;
-      await saveData();
-    });
-  }
-
-  // Mobile Tag and Outcome actions in settings
-  const mBtnAddTag = document.getElementById('m-btn-add-tag');
-  if (mBtnAddTag) {
-    mBtnAddTag.addEventListener('click', () => openTagEditModal());
-  }
-  const mBtnAddOutcome = document.getElementById('m-btn-add-outcome');
-  if (mBtnAddOutcome) {
-    mBtnAddOutcome.addEventListener('click', () => openOutcomeEditModal());
-  }
-
-  // Setup Mobile Search
-  setupMobileSearch();
+  // Setup Desktop Search
+  setupTodaySearchAndFilters();
+  setupFolderSearchAndFilters();
 
   // Modal overlays click-to-dismiss setup
   const setupOverlayClose = (overlayEl) => {
@@ -4161,6 +4413,19 @@ function setupEventListeners() {
   setupOverlayClose(el.modalOutcome);
   setupOverlayClose(el.modalQuickOutcome);
   setupOverlayClose(el.modalQuickFolder);
+
+  // Toggle User Guide Card
+  const btnToggleGuide = document.getElementById('btn-toggle-guide');
+  const guideContent = document.getElementById('guide-content');
+  const guideToggleIcon = document.getElementById('guide-toggle-icon');
+
+  if (btnToggleGuide && guideContent && guideToggleIcon) {
+    btnToggleGuide.addEventListener('click', () => {
+      const isHidden = guideContent.style.display === 'none';
+      guideContent.style.display = isHidden ? 'flex' : 'none';
+      guideToggleIcon.style.transform = isHidden ? 'rotate(180deg)' : 'rotate(0deg)';
+    });
+  }
 }
 
 // --- Custom Context Menu Logic ---
@@ -4371,3 +4636,553 @@ function initContextMenu() {
     }
   });
 }
+
+async function updateApiStatusUI() {
+  if (!el.apiStatusText) return;
+  const address = await window.api.settings.getLocalServerAddress();
+  if (address && address !== 'offline') {
+    el.apiStatusText.textContent = `● Активен на ${address}`;
+    el.apiStatusText.style.color = '#10b981'; // Green
+  } else {
+    el.apiStatusText.textContent = `○ Выключен`;
+    el.apiStatusText.style.color = '#ef4444'; // Red
+  }
+}
+
+// --- Kanban Board rendering logic ---
+function renderBoardView() {
+  if (!el.boardContainer) return;
+  el.boardContainer.innerHTML = '';
+
+  const columns = dbData.boardColumns || [];
+  
+  columns.forEach((col, colIndex) => {
+    const columnDiv = document.createElement('div');
+    columnDiv.className = 'board-column';
+    columnDiv.setAttribute('data-id', col.id);
+
+    // Column Header
+    const header = document.createElement('div');
+    header.className = 'board-column-header';
+
+    // Color indicator
+    const colorIndicator = document.createElement('div');
+    colorIndicator.className = 'column-color-indicator';
+    colorIndicator.style.backgroundColor = col.color || '#3b82f6';
+    header.appendChild(colorIndicator);
+
+    // Color selection popover
+    const popover = document.createElement('div');
+    popover.className = 'column-color-popover';
+    PRESET_COLORS.forEach(color => {
+      const option = document.createElement('div');
+      option.className = 'color-popover-option';
+      option.style.backgroundColor = color;
+      option.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        col.color = color;
+        popover.classList.remove('active');
+        await saveData();
+      });
+      popover.appendChild(option);
+    });
+    header.appendChild(popover);
+
+    colorIndicator.addEventListener('click', (e) => {
+      e.stopPropagation();
+      // Close other popovers first
+      document.querySelectorAll('.column-color-popover').forEach(p => {
+        if (p !== popover) p.classList.remove('active');
+      });
+      popover.classList.toggle('active');
+    });
+
+    // Title Input
+    const titleInput = document.createElement('input');
+    titleInput.type = 'text';
+    titleInput.className = 'column-title-input';
+    titleInput.value = col.name;
+    titleInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        titleInput.blur();
+      }
+    });
+    titleInput.addEventListener('change', async () => {
+      const val = titleInput.value.trim();
+      if (val) {
+        col.name = val;
+        await saveData();
+      } else {
+        titleInput.value = col.name;
+      }
+    });
+    header.appendChild(titleInput);
+
+    const firstColId = columns[0]?.id || 'col1';
+    const lastColId = columns[columns.length - 1]?.id || 'col4';
+    const isLastCol = colIndex === columns.length - 1;
+
+    // Task Count
+    const columnTasks = dbData.items.filter(item => {
+      const isTaskOrHasCol = item.type === 'task' || item.columnId;
+      if (!isTaskOrHasCol) return false;
+      
+      const itemColId = item.columnId || firstColId;
+      
+      if (isLastCol) {
+        const completedToday = item.completed && isToday(item.completedAt || item.updatedAt || item.createdAt);
+        const inThisColAndUncompleted = (itemColId === col.id && !item.completed);
+        return completedToday || inThisColAndUncompleted;
+      } else {
+        return itemColId === col.id && !item.completed;
+      }
+    });
+
+    const countBadge = document.createElement('span');
+    countBadge.className = 'column-task-count';
+    countBadge.textContent = columnTasks.length;
+    header.appendChild(countBadge);
+
+    // Delete Button (only if columns > 1)
+    if (columns.length > 1) {
+      const actions = document.createElement('div');
+      actions.className = 'column-header-actions';
+      const deleteBtn = document.createElement('button');
+      deleteBtn.className = 'column-delete-btn';
+      deleteBtn.innerHTML = '🗑️';
+      deleteBtn.title = 'Удалить колонку';
+      deleteBtn.addEventListener('click', () => handleBoardDeleteColumn(col.id));
+      actions.appendChild(deleteBtn);
+      header.appendChild(actions);
+    }
+
+    columnDiv.appendChild(header);
+
+    // Column Tasks Container
+    const tasksContainer = document.createElement('div');
+    tasksContainer.className = 'board-column-tasks';
+    tasksContainer.setAttribute('data-col-id', col.id);
+
+    columnTasks.forEach(task => {
+      const card = createBoardItemCard(task);
+      card.draggable = true;
+      card.addEventListener('dragstart', (e) => {
+        e.dataTransfer.setData('text/plain', task.id);
+        card.classList.add('dragging');
+      });
+      card.addEventListener('dragend', () => {
+        card.classList.remove('dragging');
+      });
+      tasksContainer.appendChild(card);
+    });
+
+    // Drag-over logic for reordering & moving
+    tasksContainer.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      const draggingCard = document.querySelector('.dragging');
+      if (!draggingCard) return;
+      
+      const afterElement = getDragAfterElement(tasksContainer, e.clientY);
+      if (afterElement == null) {
+        tasksContainer.appendChild(draggingCard);
+      } else {
+        tasksContainer.insertBefore(draggingCard, afterElement);
+      }
+      tasksContainer.classList.add('drag-over');
+    });
+
+    tasksContainer.addEventListener('dragleave', () => {
+      tasksContainer.classList.remove('drag-over');
+    });
+
+    tasksContainer.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      tasksContainer.classList.remove('drag-over');
+      const itemId = e.dataTransfer.getData('text/plain');
+      const item = dbData.items.find(i => i.id === itemId);
+      if (item) {
+        item.columnId = col.id;
+        
+        // Auto-complete task if dropped in the last column
+        item.completed = isLastCol;
+        if (isLastCol) {
+          item.completedAt = new Date().toISOString();
+        } else {
+          item.completedAt = null;
+        }
+
+        // Persist new ordering
+        const cards = [...tasksContainer.querySelectorAll('.item-card')];
+        const newOrderIds = cards.map(c => c.getAttribute('data-id'));
+        
+        const otherItems = dbData.items.filter(i => {
+          const cId = i.columnId || (dbData.boardColumns && dbData.boardColumns[0] && dbData.boardColumns[0].id);
+          return (i.type !== 'task' && !i.columnId) || cId !== col.id;
+        });
+
+        const currentColumnItems = dbData.items.filter(i => {
+          const cId = i.columnId || (dbData.boardColumns && dbData.boardColumns[0] && dbData.boardColumns[0].id);
+          return (i.type === 'task' || i.columnId) && cId === col.id;
+        });
+
+        currentColumnItems.sort((a, b) => newOrderIds.indexOf(a.id) - newOrderIds.indexOf(b.id));
+
+        dbData.items = [...otherItems, ...currentColumnItems];
+
+        await saveData();
+      }
+    });
+
+    columnDiv.appendChild(tasksContainer);
+
+    // "+ Добавить задачу" button at the bottom
+    const addTaskBtn = document.createElement('button');
+    addTaskBtn.className = 'column-add-task-btn';
+    addTaskBtn.innerHTML = '<span>+</span> Добавить задачу';
+    addTaskBtn.addEventListener('click', () => {
+      const now = new Date();
+      // Format as local YYYY-MM-DDTHH:MM for datetime-local input
+      const localISOString = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+      
+      const defaultFolderId = dbData.folders[0]?.id || '';
+      const newItem = {
+        id: '',
+        folderId: defaultFolderId,
+        type: 'task',
+        title: '',
+        description: '',
+        dateTime: localISOString,
+        tags: [],
+        subtags: [],
+        completed: false,
+        outcome: null,
+        createdAt: now.toISOString(),
+        columnId: col.id
+      };
+      openDetailModal(newItem);
+    });
+    columnDiv.appendChild(addTaskBtn);
+
+    el.boardContainer.appendChild(columnDiv);
+  });
+}
+
+// Minimalistic board item card rendering
+function createBoardItemCard(item) {
+  const card = document.createElement('div');
+  card.className = `item-card ${item.completed ? 'completed' : ''}`;
+  card.setAttribute('data-id', item.id);
+  
+  // Left border for folder color
+  const folder = dbData.folders.find(f => f.id === item.folderId);
+  const folderColor = folder ? folder.color : '#6b7280';
+  const folderName = folder ? folder.name : 'Входящие';
+  const folderIcon = folder ? folder.icon : '📁';
+  
+  card.style.borderLeft = `4px solid ${folderColor}`;
+  card.style.paddingLeft = '12px';
+  
+  // Card click opens view detail modal (except when clicking checkbox or title)
+  card.addEventListener('click', (e) => {
+    if (e.target.closest('.checkbox-container') || e.target.closest('.item-title')) return;
+    openViewDetailModal(item);
+  });
+
+  const content = document.createElement('div');
+  content.className = 'item-content';
+  content.style.display = 'flex';
+  content.style.flexDirection = 'column';
+  content.style.gap = '4px';
+
+  // Header row
+  const headerRow = document.createElement('div');
+  headerRow.style.display = 'flex';
+  headerRow.style.alignItems = 'flex-start';
+  headerRow.style.gap = '8px';
+
+  const cb = document.createElement('div');
+  cb.className = `checkbox-container ${item.completed ? 'checked' : ''}`;
+  cb.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+  cb.style.marginTop = '2px';
+  
+  cb.addEventListener('click', (e) => {
+    e.stopPropagation();
+    item.completed = !item.completed;
+    const lastColId = dbData.boardColumns?.[dbData.boardColumns.length - 1]?.id || 'col4';
+    const firstColId = dbData.boardColumns?.[0]?.id || 'col1';
+    if (item.completed) {
+      item.completedAt = new Date().toISOString();
+      item.columnId = lastColId;
+    } else {
+      item.completedAt = null;
+      item.columnId = firstColId;
+    }
+    saveData();
+  });
+  headerRow.appendChild(cb);
+
+  const title = document.createElement('span');
+  title.className = 'item-title';
+  title.innerHTML = renderMarkdown(item.title);
+  title.style.fontSize = '0.9rem';
+  title.style.fontWeight = '600';
+  title.style.lineHeight = '1.3';
+  
+  // Clicking title copies it (only on desktop)
+  title.addEventListener('click', (e) => {
+    if (window.innerWidth <= 768) {
+      return;
+    }
+    e.stopPropagation();
+    copyTextToClipboard(item.title, card);
+  });
+  
+  headerRow.appendChild(title);
+  
+  content.appendChild(headerRow);
+
+  // Description
+  if (item.description) {
+    const desc = document.createElement('div');
+    desc.className = 'item-description';
+    desc.innerHTML = renderMarkdown(item.description);
+    desc.style.fontSize = '0.8rem';
+    desc.style.color = 'var(--text-muted)';
+    desc.style.display = '-webkit-box';
+    desc.style.webkitLineClamp = '2';
+    desc.style.webkitBoxOrient = 'vertical';
+    desc.style.overflow = 'hidden';
+    desc.style.marginTop = '2px';
+    desc.style.marginLeft = '28px';
+    content.appendChild(desc);
+  }
+
+  // Footer row
+  const footerRow = document.createElement('div');
+  footerRow.style.display = 'flex';
+  footerRow.style.justifyContent = 'space-between';
+  footerRow.style.alignItems = 'center';
+  footerRow.style.marginTop = '6px';
+  footerRow.style.marginLeft = '28px';
+
+  if (item.dateTime) {
+    const timeBadge = document.createElement('span');
+    timeBadge.className = 'time-badge';
+    timeBadge.style.fontSize = '0.7rem';
+    timeBadge.style.padding = '1px 6px';
+    if (isOverdue(item.dateTime, item.completed)) {
+      timeBadge.classList.add('overdue');
+    }
+    timeBadge.innerHTML = `⏰ ${formatDisplayDate(item.dateTime)}`;
+    footerRow.appendChild(timeBadge);
+  } else {
+    const spacer = document.createElement('span');
+    footerRow.appendChild(spacer);
+  }
+
+  const folderBadge = document.createElement('span');
+  folderBadge.style.color = folderColor;
+  folderBadge.style.fontSize = '0.72rem';
+  folderBadge.style.fontWeight = '600';
+  folderBadge.style.display = 'inline-flex';
+  folderBadge.style.alignItems = 'center';
+  folderBadge.style.gap = '3px';
+  folderBadge.innerHTML = `<span>${folderIcon}</span> ${escapeHtml(folderName)}`;
+  footerRow.appendChild(folderBadge);
+
+  content.appendChild(footerRow);
+  card.appendChild(content);
+
+  return card;
+}
+
+function getDragAfterElement(container, y) {
+  const draggableElements = [...container.querySelectorAll('.item-card:not(.dragging)')];
+  
+  return draggableElements.reduce((closest, child) => {
+    const box = child.getBoundingClientRect();
+    const offset = y - box.top - box.height / 2;
+    if (offset < 0 && offset > closest.offset) {
+      return { offset: offset, element: child };
+    } else {
+      return closest;
+    }
+  }, { offset: Number.NEGATIVE_INFINITY }).element;
+}
+
+async function handleBoardAddColumn() {
+  const newId = 'col_' + Date.now();
+  const presetColor = PRESET_COLORS[dbData.boardColumns.length % PRESET_COLORS.length];
+  dbData.boardColumns.push({
+    id: newId,
+    name: 'Новая колонка',
+    color: presetColor
+  });
+  await saveData();
+}
+
+async function handleBoardDeleteColumn(columnId) {
+  if (dbData.boardColumns.length <= 1) {
+    showToast('Нельзя удалить последнюю колонку!', true);
+    return;
+  }
+  const confirm = await showConfirm('Вы уверены, что хотите удалить эту колонку? Все задачи из нее будут перемещены в первую колонку.', 'Удалить колонку');
+  if (confirm) {
+    const firstColId = dbData.boardColumns.find(c => c.id !== columnId).id;
+    dbData.items.forEach(item => {
+      const colId = item.columnId || (dbData.boardColumns && dbData.boardColumns[0] && dbData.boardColumns[0].id);
+      if ((item.type === 'task' || item.columnId) && colId === columnId) {
+        item.columnId = firstColId;
+      }
+    });
+    dbData.boardColumns = dbData.boardColumns.filter(c => c.id !== columnId);
+    await saveData();
+  }
+}
+
+// Close color popovers when clicking outside
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.column-color-indicator') && !e.target.closest('.column-color-popover')) {
+    document.querySelectorAll('.column-color-popover').forEach(p => p.classList.remove('active'));
+  }
+});
+
+// Open detailed view modal for a task
+function openViewDetailModal(item) {
+  currentViewItem = item;
+  
+  // Set Title
+  const titleEl = document.getElementById('view-modal-title');
+  titleEl.innerHTML = renderMarkdown(item.title);
+  
+  // Set Description
+  const descEl = document.getElementById('view-modal-desc');
+  if (item.description) {
+    descEl.innerHTML = renderMarkdown(item.description);
+    descEl.parentElement.style.display = 'block';
+  } else {
+    descEl.innerHTML = '<em>Описание отсутствует</em>';
+    descEl.parentElement.style.display = 'block';
+  }
+
+  // Set Folder
+  const folder = dbData.folders.find(f => f.id === item.folderId);
+  const folderBadge = document.getElementById('view-modal-folder-badge');
+  if (folder) {
+    folderBadge.className = 'folder-badge';
+    folderBadge.style.backgroundColor = folder.color + '15';
+    folderBadge.style.color = folder.color;
+    folderBadge.style.border = `1px solid ${folder.color}30`;
+    folderBadge.style.padding = '4px 10px';
+    folderBadge.style.borderRadius = '12px';
+    folderBadge.style.fontSize = '0.8rem';
+    folderBadge.innerHTML = `<span style="margin-right: 4px;">${folder.icon || '📁'}</span> ${escapeHtml(folder.name)}`;
+  } else {
+    folderBadge.innerHTML = '';
+  }
+
+  // Set Date/Time
+  const dateBadge = document.getElementById('view-modal-date-badge');
+  if (item.dateTime) {
+    dateBadge.className = 'time-badge';
+    if (isOverdue(item.dateTime, item.completed)) {
+      dateBadge.classList.add('overdue');
+    } else {
+      dateBadge.classList.remove('overdue');
+    }
+    dateBadge.style.fontSize = '0.8rem';
+    dateBadge.innerHTML = `⏰ ${formatDisplayDate(item.dateTime)}`;
+    dateBadge.style.display = 'flex';
+  } else if (item.createdAt) {
+    dateBadge.className = 'time-badge';
+    dateBadge.classList.remove('overdue');
+    dateBadge.style.fontSize = '0.8rem';
+    dateBadge.innerHTML = `📝 ${formatDisplayDate(item.createdAt)}`;
+    dateBadge.style.display = 'flex';
+  } else {
+    dateBadge.style.display = 'none';
+  }
+
+  // Set Tags & Subtags
+  const tagsRow = document.getElementById('view-modal-tags-row');
+  tagsRow.innerHTML = '';
+  const renderedSubtags = new Set();
+  
+  if (item.tags && item.tags.length > 0) {
+    item.tags.forEach(tagId => {
+      const tag = dbData.tags.find(t => t.id === tagId);
+      if (tag) {
+        const activeSubtags = (item.subtags || []).filter(s => tag.subtags && tag.subtags.includes(s));
+        if (activeSubtags.length > 0) {
+          activeSubtags.forEach(sub => {
+            const subBadge = document.createElement('span');
+            subBadge.className = 'subtag-badge';
+            subBadge.style.backgroundColor = tag.color + '20';
+            subBadge.style.color = tag.color;
+            subBadge.style.border = `1px solid ${tag.color}40`;
+            subBadge.style.fontSize = '0.75rem';
+            subBadge.style.padding = '2px 8px';
+            subBadge.textContent = sub;
+            tagsRow.appendChild(subBadge);
+            renderedSubtags.add(sub);
+          });
+        } else {
+          const tagBadge = document.createElement('span');
+          tagBadge.className = 'tag-badge';
+          tagBadge.style.backgroundColor = tag.color + '20';
+          tagBadge.style.color = tag.color;
+          tagBadge.style.border = `1px solid ${tag.color}40`;
+          tagBadge.style.fontSize = '0.75rem';
+          tagBadge.style.padding = '2px 8px';
+          tagBadge.textContent = tag.name;
+          tagsRow.appendChild(tagBadge);
+        }
+      }
+    });
+  }
+
+  (item.subtags || []).forEach(sub => {
+    if (!renderedSubtags.has(sub)) {
+      const parentTag = dbData.tags.find(t => t.subtags && t.subtags.includes(sub));
+      const color = parentTag ? parentTag.color : '#8e8e93';
+      const subBadge = document.createElement('span');
+      subBadge.className = 'subtag-badge';
+      subBadge.style.backgroundColor = color + '20';
+      subBadge.style.color = color;
+      subBadge.style.border = `1px solid ${color}40`;
+      subBadge.style.fontSize = '0.75rem';
+      subBadge.style.padding = '2px 8px';
+      subBadge.textContent = sub;
+      tagsRow.appendChild(subBadge);
+    }
+  });
+
+  if (tagsRow.children.length === 0) {
+    tagsRow.innerHTML = '<span style="color: var(--text-dark); font-style: italic; font-size: 0.85rem;">Нет тегов</span>';
+  }
+
+  // Set CRM Outcome
+  const outcomeGroup = document.getElementById('view-modal-outcome-group');
+  const outcomeBadge = document.getElementById('view-modal-outcome-badge');
+  if (item.outcome) {
+    const outcomeObj = dbData.outcomes.find(o => o.id === item.outcome);
+    if (outcomeObj) {
+      outcomeGroup.style.display = 'flex';
+      outcomeBadge.className = 'outcome-badge';
+      outcomeBadge.style.backgroundColor = outcomeObj.color + '20';
+      outcomeBadge.style.color = outcomeObj.color;
+      outcomeBadge.style.border = `1px solid ${outcomeObj.color}40`;
+      outcomeBadge.textContent = outcomeObj.name;
+      outcomeBadge.style.display = 'inline-block';
+    } else {
+      outcomeGroup.style.display = 'none';
+    }
+  } else {
+    outcomeGroup.style.display = 'none';
+  }
+
+  // Open modal
+  const viewModal = document.getElementById('modal-view-detail');
+  viewModal.classList.add('active');
+}
+

@@ -39,173 +39,7 @@ function telRequest(token, method, payload = null) {
   });
 }
 
-function downloadDbFromTelegram(token, chatId) {
-  const https = require('https');
-  return new Promise(async (resolve) => {
-    try {
-      const chatInfo = await telRequest(token, 'getChat', { chat_id: chatId });
-      if (!chatInfo.ok) return resolve(null);
-      
-      const pinned = chatInfo.result.pinned_message;
-      if (!pinned || !pinned.document || pinned.document.file_name !== 'db.json') {
-        return resolve(null);
-      }
-      
-      const fileInfo = await telRequest(token, 'getFile', { file_id: pinned.document.file_id });
-      if (!fileInfo.ok) return resolve(null);
-      
-      const downloadUrl = `https://api.telegram.org/file/bot${token}/${fileInfo.result.file_path}`;
-      https.get(downloadUrl, (fileRes) => {
-        let fileData = '';
-        fileRes.on('data', chunk => { fileData += chunk; });
-        fileRes.on('end', () => {
-          try {
-            resolve(JSON.parse(fileData));
-          } catch (e) {
-            resolve(null);
-          }
-        });
-      }).on('error', () => resolve(null));
-    } catch (e) {
-      resolve(null);
-    }
-  });
-}
 
-async function uploadDbToTelegram(token, chatId, data) {
-  const https = require('https');
-  
-  // 1. Check if there is an existing pinned message
-  let existingMessageId = null;
-  try {
-    const chatInfo = await telRequest(token, 'getChat', { chat_id: chatId });
-    if (chatInfo.ok && chatInfo.result.pinned_message) {
-      const pinned = chatInfo.result.pinned_message;
-      if (pinned.document && pinned.document.file_name === 'db.json') {
-        existingMessageId = pinned.message_id;
-      }
-    }
-  } catch (e) {
-    console.error('Error checking pinned message in Desktop main.js:', e);
-  }
-
-  return new Promise((resolve) => {
-    try {
-      const dbContent = JSON.stringify(data, null, 2);
-      const boundary = '----WebKitFormBoundary' + Math.random().toString(36).substring(2);
-      
-      let payloadHeader, sendUrl;
-      
-      if (existingMessageId) {
-        sendUrl = `https://api.telegram.org/bot${token}/editMessageMedia`;
-        const mediaJson = JSON.stringify({
-          type: 'document',
-          media: 'attach://db_file'
-        });
-        
-        payloadHeader = 
-          `--${boundary}\r\n` +
-          `Content-Disposition: form-data; name="chat_id"\r\n\r\n` +
-          `${chatId}\r\n` +
-          `--${boundary}\r\n` +
-          `Content-Disposition: form-data; name="message_id"\r\n\r\n` +
-          `${existingMessageId}\r\n` +
-          `--${boundary}\r\n` +
-          `Content-Disposition: form-data; name="media"\r\n\r\n` +
-          `${mediaJson}\r\n` +
-          `--${boundary}\r\n` +
-          `Content-Disposition: form-data; name="db_file"; filename="db.json"\r\n` +
-          `Content-Type: application/json\r\n\r\n`;
-      } else {
-        sendUrl = `https://api.telegram.org/bot${token}/sendDocument`;
-        payloadHeader = 
-          `--${boundary}\r\n` +
-          `Content-Disposition: form-data; name="chat_id"\r\n\r\n` +
-          `${chatId}\r\n` +
-          `--${boundary}\r\n` +
-          `Content-Disposition: form-data; name="document"; filename="db.json"\r\n` +
-          `Content-Type: application/json\r\n\r\n`;
-      }
-      
-      const payloadFooter = `\r\n--${boundary}--`;
-      
-      const headerBuffer = Buffer.from(payloadHeader, 'utf-8');
-      const contentBuffer = Buffer.from(dbContent, 'utf-8');
-      const footerBuffer = Buffer.from(payloadFooter, 'utf-8');
-      const totalPayload = Buffer.concat([headerBuffer, contentBuffer, footerBuffer]);
-      
-      const reqOptions = {
-        method: 'POST',
-        headers: {
-          'Content-Type': `multipart/form-data; boundary=${boundary}`,
-          'Content-Length': totalPayload.length
-        }
-      };
-      
-      const executeRequest = (url, options, payloadBuffer, isFallback = false) => {
-        const tReq = https.request(url, options, (tRes) => {
-          let responseData = '';
-          tRes.on('data', chunk => { responseData += chunk; });
-          tRes.on('end', async () => {
-            try {
-              const resData = JSON.parse(responseData);
-              if (resData.ok) {
-                if (!existingMessageId || isFallback) {
-                  const messageId = resData.result.message_id;
-                  await telRequest(token, 'pinChatMessage', {
-                    chat_id: chatId,
-                    message_id: messageId,
-                    disable_notification: true
-                  });
-                }
-                resolve(true);
-              } else {
-                if (existingMessageId && !isFallback) {
-                  // Fallback to sending new document
-                  const fallbackBoundary = '----WebKitFormBoundary' + Math.random().toString(36).substring(2);
-                  const fallbackHeader = 
-                    `--${fallbackBoundary}\r\n` +
-                    `Content-Disposition: form-data; name="chat_id"\r\n\r\n` +
-                    `${chatId}\r\n` +
-                    `--${fallbackBoundary}\r\n` +
-                    `Content-Disposition: form-data; name="document"; filename="db.json"\r\n` +
-                    `Content-Type: application/json\r\n\r\n`;
-                  const fallbackFooter = `\r\n--${fallbackBoundary}--`;
-                  
-                  const fHeaderBuffer = Buffer.from(fallbackHeader, 'utf-8');
-                  const fFooterBuffer = Buffer.from(fallbackFooter, 'utf-8');
-                  const fTotalPayload = Buffer.concat([fHeaderBuffer, contentBuffer, fFooterBuffer]);
-                  
-                  const fSendUrl = `https://api.telegram.org/bot${token}/sendDocument`;
-                  const fReqOptions = {
-                    method: 'POST',
-                    headers: {
-                      'Content-Type': `multipart/form-data; boundary=${fallbackBoundary}`,
-                      'Content-Length': fTotalPayload.length
-                    }
-                  };
-                  executeRequest(fSendUrl, fReqOptions, fTotalPayload, true);
-                } else {
-                  resolve(false);
-                }
-              }
-            } catch (e) {
-              resolve(false);
-            }
-          });
-        });
-        
-        tReq.on('error', () => resolve(false));
-        tReq.write(payloadBuffer);
-        tReq.end();
-      };
-      
-      executeRequest(sendUrl, reqOptions, totalPayload);
-    } catch (e) {
-      resolve(false);
-    }
-  });
-}
 
 
 function createTray() {
@@ -369,6 +203,145 @@ function registerGlobalShortcut(shortcut) {
   }
 }
 
+let localServer = null;
+let localServerPort = null;
+
+function startLocalServer(settings) {
+  if (localServer) {
+    try {
+      localServer.close();
+    } catch (e) {
+      console.error('Error closing local server:', e);
+    }
+    localServer = null;
+    localServerPort = null;
+  }
+
+  const systemSettings = (settings && settings.system) || {};
+  const enabled = systemSettings.apiEnabled !== false;
+  const port = parseInt(systemSettings.apiPort, 10) || 5050;
+  const token = systemSettings.apiToken;
+
+  if (!enabled) {
+    console.log('Local HTTP server is disabled in settings.');
+    return;
+  }
+
+  const http = require('http');
+
+  localServer = http.createServer((req, res) => {
+    // CORS headers
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(200);
+      res.end();
+      return;
+    }
+
+    // Validate Authorization Header
+    const authHeader = req.headers['authorization'];
+    const requestToken = authHeader ? authHeader.replace('Bearer ', '') : '';
+
+    if (requestToken !== token) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Unauthorized: Invalid API Token' }));
+      return;
+    }
+
+    // Parse URL safely
+    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+
+    if (req.method === 'GET' && url.pathname === '/api/folders') {
+      try {
+        const currentDb = db.loadDatabase();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          folders: currentDb.folders || [],
+          tags: currentDb.tags || []
+        }));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Internal Server Error' }));
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/tasks') {
+      let body = '';
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => {
+        try {
+          const payload = JSON.parse(body);
+          if (!payload.title) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Title is required' }));
+            return;
+          }
+
+          const currentDb = db.loadDatabase();
+          const newItemId = 'item_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+          const targetFolderId = payload.folderId || 'inbox';
+          const nowIso = new Date().toISOString();
+
+          const newItem = {
+            id: newItemId,
+            folderId: targetFolderId,
+            type: 'record',
+            title: payload.title,
+            description: payload.description || '',
+            dateTime: null,
+            tags: payload.tags || [],
+            subtags: payload.subtags || [],
+            completed: false,
+            outcome: null,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          };
+
+          currentDb.items = currentDb.items || [];
+          currentDb.items.push(newItem);
+
+          const saveSuccess = db.saveDatabase(currentDb);
+          if (!saveSuccess) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Failed to write to database' }));
+            return;
+          }
+
+          // Notify renderer that DB was updated externally
+          if (mainWindow) {
+            mainWindow.webContents.send('db-updated-externally', currentDb);
+          }
+
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: true, item: newItem }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Invalid JSON payload' }));
+        }
+      });
+      return;
+    }
+
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Not found' }));
+  });
+
+  localServer.on('error', (err) => {
+    console.error('Local HTTP server error:', err);
+    localServer = null;
+    localServerPort = null;
+  });
+
+  localServer.listen(port, '127.0.0.1', () => {
+    localServerPort = port;
+    console.log(`Local HTTP server successfully listening at http://127.0.0.1:${port}`);
+  });
+}
+
 // App Event Listeners
 app.whenReady().then(() => {
   createTray();
@@ -379,50 +352,40 @@ app.whenReady().then(() => {
   const shortcut = data.settings.keybindings.globalShortcut || 'Alt+Shift+T';
   registerGlobalShortcut(shortcut);
   
+  // Start local HTTP API server
+  startLocalServer(data.settings);
+  
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();
+    } else if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
     }
   });
 });
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  if (localServer) {
+    try { localServer.close(); } catch (_) {}
+  }
 });
 
-// IPC Main Handlers
 ipcMain.handle('db-get', async () => {
-  const localData = db.loadDatabase();
-  const tg = localData.settings.telegram;
-  if (tg && tg.isLinked && tg.token && tg.chatId && tg.allowBotDbAccess !== false) {
-    try {
-      const tgData = await downloadDbFromTelegram(tg.token, tg.chatId);
-      if (tgData && tgData.updatedAt > (localData.updatedAt || 0)) {
-        console.log('Telegram database is newer, updating local db.json');
-        db.saveDatabase(tgData);
-        return tgData;
-      }
-    } catch (e) {
-      console.error('Error syncing database from Telegram on startup:', e);
-    }
-  }
-  return localData;
+  return db.loadDatabase();
 });
 
 ipcMain.handle('db-save', async (event, data, upload = true) => {
   if (upload) {
     data.updatedAt = Date.now(); // Conflict resolution timestamp
   }
-  const success = db.saveDatabase(data);
-  if (success && upload) {
-    const tg = data.settings.telegram;
-    if (tg && tg.isLinked && tg.token && tg.chatId && tg.allowBotDbAccess !== false) {
-      uploadDbToTelegram(tg.token, tg.chatId, data).catch(err => {
-        console.error('Failed to upload db.json to Telegram in background:', err);
-      });
-    }
+  const result = db.saveDatabase(data);
+  if (result) {
+    startLocalServer(data.settings);
   }
-  return success;
+  return result;
 });
 
 ipcMain.handle('db-export', async (event, destPath) => {
@@ -435,8 +398,17 @@ ipcMain.handle('db-import', async (event, srcPath) => {
     // Reload shortcuts if they changed
     const shortcut = result.data.settings.keybindings.globalShortcut || 'Alt+Shift+T';
     registerGlobalShortcut(shortcut);
+    // Restart API server
+    startLocalServer(result.data.settings);
   }
   return result;
+});
+
+ipcMain.handle('get-local-server-address', () => {
+  if (localServer && localServerPort) {
+    return `http://127.0.0.1:${localServerPort}`;
+  }
+  return 'offline';
 });
 
 ipcMain.handle('db-get-path', () => {
@@ -503,6 +475,7 @@ ipcMain.handle('dialog-select-export', async () => {
 ipcMain.handle('dialog-select-import', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: 'Импорт резервной копии БД',
+    defaultPath: app.getPath('downloads'),
     filters: [{ name: 'JSON Files', extensions: ['json'] }],
     properties: ['openFile']
   });
@@ -518,4 +491,38 @@ ipcMain.handle('system-open-external', async (event, url) => {
   const { shell } = require('electron');
   await shell.openExternal(url);
   return true;
+});
+
+ipcMain.handle('dialog-export-extension', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Выберите папку для сохранения расширения',
+    defaultPath: app.getPath('downloads'),
+    properties: ['openDirectory', 'createDirectory']
+  });
+
+  if (result.canceled || !result.filePaths[0]) {
+    return { success: false, error: 'Cancelled' };
+  }
+
+  const targetDir = path.join(result.filePaths[0], 'Planner-Link');
+  
+  try {
+    if (!fs.existsSync(targetDir)) {
+      fs.mkdirSync(targetDir, { recursive: true });
+    }
+
+    const filesToCopy = ['manifest.json', 'popup.html', 'popup.js', 'background.js', 'icon.png'];
+    const sourceDir = path.join(__dirname, 'chrome-extension');
+
+    for (const file of filesToCopy) {
+      const srcPath = path.join(sourceDir, file);
+      const destPath = path.join(targetDir, file);
+      fs.copyFileSync(srcPath, destPath);
+    }
+
+    return { success: true, path: targetDir };
+  } catch (err) {
+    console.error('Failed to export extension:', err);
+    return { success: false, error: err.message };
+  }
 });
